@@ -13,6 +13,24 @@ precedence on any conflict.
 
 ## Rules
 
+### Build artifacts
+
+After each firmware build, copy the image into `dist/` with the version in the
+file name:
+
+```sh
+mkdir -p dist
+cp .pio/build/<env>/firmware.bin "dist/firmware_<version>.bin"
+```
+
+Use the same `<version>` passed to `CROSSPOINT_VERSION`, for example
+`2.0.0-ko.1-dev.2` → `dist/firmware_2.0.0-ko.1-dev.2.bin`. Overwrite an
+existing file for the same version.
+
+Keep `.pio/build/<env>/firmware.bin` in place: upload and verification targets
+expect that path. Do not add build-script steps for this copy; it is a
+post-build action only.
+
 ### Development build version
 
 Dev builds report the upstream version plus a fork build number.

@@ -12,6 +12,7 @@ lib/I18n/I18nStrings.cpp
 *.generated.h
 .vs
 build
+/dist/
 **/__pycache__/
 /compile_commands.json
 /.cache
@@ -27,6 +28,7 @@ lib/EpdFont/scripts/output/
 # Claude Code: keep local agent state out (worktrees, scheduled-task
 # locks, settings.local, scout CLEANUP.md).
 .claude/*
+/.zwork
 /managed_components
 /.dummy
 /CMakeLists.txt
