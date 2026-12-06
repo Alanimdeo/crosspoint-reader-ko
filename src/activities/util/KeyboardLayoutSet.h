@@ -18,6 +18,11 @@ struct LayoutInfo {
   const char* name;
 };
 
+// App-owned Korean 2-beolsik layout. The SDK has no Korean table; this value
+// selects the app tables in KeyboardEntryActivity. KeyboardLayoutId is a uint8
+// enum class and 255 is unused by the SDK.
+inline constexpr freeink::ui::KeyboardLayoutId KOREAN_LAYOUT_ID = static_cast<freeink::ui::KeyboardLayoutId>(255);
+
 // Table position is the persisted bit assignment. Keep existing rows in place
 // and append new layouts so SDK enum changes cannot reinterpret saved masks.
 inline constexpr LayoutInfo ALL[] = {
@@ -31,6 +36,7 @@ inline constexpr LayoutInfo ALL[] = {
     {freeink::ui::KeyboardLayoutId::CyrillicKk, Language::_COUNT, "Kazakh"},
     {freeink::ui::KeyboardLayoutId::HebrewIl, Language::_COUNT, "Hebrew"},
     {freeink::ui::KeyboardLayoutId::ArabicAr, Language::_COUNT, "Arabic"},
+    {KOREAN_LAYOUT_ID, Language::KOREAN, "Korean"},
 };
 inline constexpr uint8_t COUNT = sizeof(ALL) / sizeof(ALL[0]);
 static_assert(COUNT <= 16, "keyboard layout mask is uint16_t");

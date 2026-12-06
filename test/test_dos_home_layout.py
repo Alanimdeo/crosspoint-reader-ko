@@ -79,8 +79,10 @@ static void check(int width, int height, int lineHeight, bool print) {
 
     const int menuStepFour = dos_layout::menuRowStep(g, 4);
     const int menuStepFive = dos_layout::menuRowStep(g, 5);
+    const int menuStepSix = dos_layout::menuRowStep(g, 6);
     assert(menuStepFour == menuStepFive);
-    for (int count = 4; count <= 5; ++count) {
+    assert(menuStepFive == menuStepSix);
+    for (int count = 4; count <= 6; ++count) {
       const int step = dos_layout::menuRowStep(g, count);
       const int rowHeight = dos_layout::menuRowHeight(g, count);
       const int rowsBottom = g.menuRowsTop + (count - 1) * step + rowHeight;

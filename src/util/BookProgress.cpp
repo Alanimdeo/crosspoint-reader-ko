@@ -10,6 +10,8 @@
 
 #include <algorithm>
 
+#include "activities/reader/TxtProgress.h"
+
 namespace {
 uint32_t readLe32(const uint8_t* p) {
   return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
@@ -19,16 +21,18 @@ uint32_t readLe32(const uint8_t* p) {
 int loadBookProgress(const std::string& path) {
   uint8_t data[10]{};
   if (FsHelpers::hasTxtExtension(path)) {
-    // TxtReaderActivity progress.bin: magic "TXTP", version 2, file size at 5, byte offset at 33.
+    // TxtReaderActivity progress.bin layout (TxtProgress.h): file size and
+    // byte offset are the fields the home screen needs.
     Txt txt(path, "/.crosspoint");
     HalFile file;
-    uint8_t progress[41];
+    uint8_t progress[txtprogress::BYTES];
     if (!Storage.openFileForRead("HOME", txt.getCachePath() + "/progress.bin", file) ||
         file.read(progress, sizeof(progress)) != sizeof(progress))
       return -1;
-    if (readLe32(progress) != 0x54585450 || progress[4] != 2) return -1;
-    const uint32_t size = readLe32(progress + 5);
-    const uint64_t offset = readLe32(progress + 33) | (uint64_t(readLe32(progress + 37)) << 32);
+    if (readLe32(progress) != txtprogress::MAGIC || progress[4] != txtprogress::VERSION) return -1;
+    const uint32_t size = readLe32(progress + txtprogress::FILE_SIZE_OFFSET);
+    const uint64_t offset = readLe32(progress + txtprogress::OFFSET_OFFSET) |
+                            (uint64_t(readLe32(progress + txtprogress::OFFSET_OFFSET + 4)) << 32);
     if (size == 0) return -1;
     return std::min<int>(100, static_cast<int>(offset * 100ULL / size));
   }

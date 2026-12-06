@@ -44,6 +44,7 @@
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
+#include "ai/LlmConfig.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "platform/UsbSerialJtagHandoff.h"
@@ -855,6 +856,7 @@ void setup() {
   RECENT_BOOKS.loadFromFile();
   KOREADER_STORE.loadFromFile();
   OPDS_STORE.loadFromFile();
+  LLM_CONFIG.loadFromFile();
   OPDS_TOKENS.loadFromFile();
   LCP_PASSPHRASES.loadFromFile();
   UITheme::getInstance().reload();

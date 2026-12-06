@@ -119,18 +119,20 @@ constexpr const char* IDEOGRAPHIC_SPACE = "\xe3\x80\x80";
 
 }  // namespace
 
-TEST(KoreanParagraphIndent, CharacterWrapPrefixesFirstWord) {
+TEST(KoreanParagraphIndent, CharacterWrapIndentsFirstLine) {
   const auto lines = layoutIndented(true);
   ASSERT_FALSE(lines.empty());
   ASSERT_FALSE(lines[0].words.empty());
-  EXPECT_EQ(lines[0].words[0].rfind(IDEOGRAPHIC_SPACE, 0), 0u);
+  EXPECT_EQ(lines[0].words[0].rfind(IDEOGRAPHIC_SPACE, 0), std::string::npos);
+  EXPECT_GT(lines[0].xpos[0], 0);
 }
 
-TEST(KoreanParagraphIndent, WordWrapPrefixesFirstWord) {
+TEST(KoreanParagraphIndent, WordWrapIndentsFirstLine) {
   const auto lines = layoutIndented(false);
   ASSERT_FALSE(lines.empty());
   ASSERT_FALSE(lines[0].words.empty());
-  EXPECT_EQ(lines[0].words[0].rfind(IDEOGRAPHIC_SPACE, 0), 0u);
+  EXPECT_EQ(lines[0].words[0].rfind(IDEOGRAPHIC_SPACE, 0), std::string::npos);
+  EXPECT_GT(lines[0].xpos[0], 0);
 }
 
 TEST(KoreanLineBreaking, MixedScriptsKeepBoundariesTouchingHangulTogether) {

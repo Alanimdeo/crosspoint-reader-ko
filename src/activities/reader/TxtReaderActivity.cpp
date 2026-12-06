@@ -25,11 +25,8 @@
 
 namespace {
 constexpr size_t CHUNK_SIZE = 8 * 1024;  // 8KB chunk for reading
-// Progress file magic and version. No longer stores a page-offset index — only
-// the current byte offset plus the layout settings used to produce it, so we
-// can reset to the start if the user changed font/margin/etc. since last read.
-constexpr uint32_t PROGRESS_MAGIC = 0x54585450;  // "TXTP"
-constexpr uint8_t PROGRESS_VERSION = 2;          // v2 adds extraParagraphSpacing + paragraph indent
+// Progress file magic/version/layout live in TxtProgress.h, shared with
+// BookProgress and the AI conversation writer.
 
 // Auto page-turn options in pages-per-minute. Index 0 disables; the rest mirror
 // the EPUB reader's choices so users see consistent values across formats.
@@ -1109,8 +1106,8 @@ void TxtReaderActivity::saveProgress() const {
     memcpy(data + len, value, size);
     len += size;
   };
-  const uint32_t magic = PROGRESS_MAGIC;
-  const uint8_t version = PROGRESS_VERSION;
+  const uint32_t magic = txtprogress::MAGIC;
+  const uint8_t version = txtprogress::VERSION;
   const auto savedFileSize = static_cast<uint32_t>(txt->getFileSize());
   const auto savedWidth = static_cast<int32_t>(viewportWidth);
   const auto savedMaxLines = static_cast<int32_t>(maxLinesPerPage);
@@ -1146,11 +1143,11 @@ void TxtReaderActivity::loadProgress() {
 
   uint32_t magic;
   serialization::readPod(f, magic);
-  if (magic != PROGRESS_MAGIC) return;
+  if (magic != txtprogress::MAGIC) return;
 
   uint8_t version;
   serialization::readPod(f, version);
-  if (version != PROGRESS_VERSION) return;
+  if (version != txtprogress::VERSION) return;
 
   uint32_t savedFileSize;
   serialization::readPod(f, savedFileSize);

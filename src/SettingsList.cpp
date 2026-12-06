@@ -3,6 +3,8 @@
 #include <array>
 #include <utility>
 
+#include "ai/LlmConfig.h"
+
 void forEachBaseSetting(SettingVisitor visit, void* context) {
   // Load and save walk this list, so every condition here must be fixed before
   // settings load. Runtime probes belong in getSettingsList().
@@ -372,6 +374,62 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                                    home_button::KEYS[i], StrId::STR_CAT_CONTROLS));
     }
   }
+
+  // --- AI (web-only; the on-device entry is the Ask AI action row) ---
+  // Category AI maps to SettingsSection::End, so these rows stay out of the
+  // device list and appear only on the web settings page.
+  emit(SettingInfo::DynamicString(
+      StrId::STR_AI_ENDPOINT, [] { return LLM_CONFIG.getEndpoint(); },
+      [](const std::string& value) {
+        LLM_CONFIG.setEndpoint(value);
+        LLM_CONFIG.saveToFile();
+      },
+      "aiEndpoint", StrId::STR_CAT_AI));
+  emit(SettingInfo::DynamicString(
+      StrId::STR_AI_MODEL, [] { return LLM_CONFIG.getModel(); },
+      [](const std::string& value) {
+        LLM_CONFIG.setModel(value);
+        LLM_CONFIG.saveToFile();
+      },
+      "aiModel", StrId::STR_CAT_AI));
+  emit(SettingInfo::DynamicString(
+           StrId::STR_AI_API_KEY, [] { return LLM_CONFIG.getApiKey(); },
+           [](const std::string& value) {
+             LLM_CONFIG.setApiKey(value);
+             LLM_CONFIG.saveToFile();
+           },
+           "aiApiKey", StrId::STR_CAT_AI)
+           .withObfuscated());
+  emit(SettingInfo::DynamicString(
+      StrId::STR_AI_HEADER_1_NAME, [] { return LLM_CONFIG.getHeaders()[0].name; },
+      [](const std::string& value) {
+        LLM_CONFIG.setHeader(0, value, LLM_CONFIG.getHeaders()[0].value);
+        LLM_CONFIG.saveToFile();
+      },
+      "aiHeader1Name", StrId::STR_CAT_AI));
+  emit(SettingInfo::DynamicString(
+           StrId::STR_AI_HEADER_1_VALUE, [] { return LLM_CONFIG.getHeaders()[0].value; },
+           [](const std::string& value) {
+             LLM_CONFIG.setHeader(0, LLM_CONFIG.getHeaders()[0].name, value);
+             LLM_CONFIG.saveToFile();
+           },
+           "aiHeader1Value", StrId::STR_CAT_AI)
+           .withObfuscated());
+  emit(SettingInfo::DynamicString(
+      StrId::STR_AI_HEADER_2_NAME, [] { return LLM_CONFIG.getHeaders()[1].name; },
+      [](const std::string& value) {
+        LLM_CONFIG.setHeader(1, value, LLM_CONFIG.getHeaders()[1].value);
+        LLM_CONFIG.saveToFile();
+      },
+      "aiHeader2Name", StrId::STR_CAT_AI));
+  emit(SettingInfo::DynamicString(
+           StrId::STR_AI_HEADER_2_VALUE, [] { return LLM_CONFIG.getHeaders()[1].value; },
+           [](const std::string& value) {
+             LLM_CONFIG.setHeader(1, LLM_CONFIG.getHeaders()[1].name, value);
+             LLM_CONFIG.saveToFile();
+           },
+           "aiHeader2Value", StrId::STR_CAT_AI)
+           .withObfuscated());
 }
 
 std::vector<SettingInfo> getBaseSettingsList(const size_t extraCapacity) {

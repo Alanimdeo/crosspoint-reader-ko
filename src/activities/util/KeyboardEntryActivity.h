@@ -9,6 +9,7 @@
 
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
+#include "util/HangulComposer.h"
 
 enum class InputType { Text, Password, Url };
 
@@ -20,12 +21,14 @@ class KeyboardEntryActivity : public Activity {
  public:
   explicit KeyboardEntryActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
                                  std::string title = "Enter Text", std::string initialText = "",
-                                 const size_t maxLength = 0, InputType inputType = InputType::Text)
+                                 const size_t maxLength = 0, InputType inputType = InputType::Text,
+                                 const bool preferLatin = false)
       : Activity("KeyboardEntry", renderer, mappedInput),
         title(std::move(title)),
         text(std::move(initialText)),
         maxLength(maxLength),
-        inputType(inputType) {}
+        inputType(inputType),
+        preferLatin(preferLatin) {}
 
   void onEnter() override;
   void onExit() override;
@@ -38,6 +41,9 @@ class KeyboardEntryActivity : public Activity {
   std::string text;
   size_t maxLength;
   InputType inputType;
+  // Password-style fields start on the Latin layer even when the Korean UI
+  // would otherwise open the Korean layer; 한/영 still switches to Korean.
+  bool preferLatin = false;
   bool passwordVisible = false;
 
   ButtonNavigator buttonNavigator;
@@ -55,6 +61,16 @@ class KeyboardEntryActivity : public Activity {
   bool shifted = false;
   bool symbols = false;
   bool urlPanel = false;  // URL snippet panel replaces the letter layer
+
+  // Korean 2-beolsik is a normal entry in keyboard_layouts::ALL; selecting it
+  // here enables its Korean and QWERTY-English layers on every Text/Password
+  // field. The composer owns the current Korean run; `text` always contains
+  // its rendered bytes and compositionStart/compositionLen mark the range that
+  // the next key replaces.
+  bool koreanMode = false;
+  hangul::Composer composer;
+  size_t compositionStart = 0;
+  size_t compositionLen = 0;
 
   // Key hit rects registered by the keyboard component during render(); loop()
   // routes touch snapshots against them. The 5-row EN layout registers 41 keys,
@@ -130,6 +146,9 @@ class KeyboardEntryActivity : public Activity {
   bool clearAllOrAltOnSelected();
 
   void insertUtf8(const char* out);
+  bool feedHangul(char key);
+  void commitComposition();
+  bool deleteBackward();
   bool backspaceUtf8();
   static size_t utf8Prev(const std::string& s, size_t pos);
   static size_t utf8Next(const std::string& s, size_t pos);

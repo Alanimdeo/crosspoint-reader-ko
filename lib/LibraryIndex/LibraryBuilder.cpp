@@ -501,7 +501,7 @@ void walk(WalkState& st, const std::string& path, const int depth) {
       }
       continue;
     }
-    if (!isLibraryBookFile(name)) continue;
+    if (!isLibraryBookFile(joinLibraryPath(path, name))) continue;
 
     // A zero-length book is a dangling directory entry: the name enumerates but
     // the contents do not exist. Counted rather than silently dropped.
@@ -1058,6 +1058,8 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
 const char* libraryIndexPath() { return INDEX_PATH; }
 
 bool isLibraryBookFile(const std::string_view path) {
+  // The fork owns /ai/ for AI transcripts; they are readable TXT files but not books.
+  if (path.rfind("/ai/", 0) == 0) return false;
   // Match the walk's exclusions in every path component. A lone "." names the folder itself.
   size_t start = 0;
   while (start < path.size()) {

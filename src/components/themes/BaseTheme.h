@@ -147,7 +147,8 @@ enum UIIcon {
   Hotspot,
   Bookmark,
   Usb,
-  Blocks
+  Blocks,
+  Ai
 };
 
 // Default theme implementation (Classic Theme)
@@ -254,6 +255,9 @@ class BaseTheme {
   // grid from this, so hit bands always match the visuals (RoundedRaff derives
   // its row height from the font, not the metrics table).
   virtual int getMenuRowHeight(const GfxRenderer& renderer) const;
+  // Vertical step between Home rows. Base shortens the gap (not the row) when
+  // the menu must fit above the button hints; HomeActivity uses this for touch.
+  virtual int getMenuRowStep(const GfxRenderer& renderer, int buttonCount, int menuHeight) const;
   // Also draws the wall clock opposite the battery when the user enabled
   // SETTINGS.clockShowInHeader and an RTC is present. On touch boards a
   // tappable back button leads the band (see HeaderBackTapTarget); root

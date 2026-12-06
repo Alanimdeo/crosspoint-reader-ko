@@ -48,6 +48,7 @@ Check [our Devices page](https://crosspointreader.com/devices) for the full list
   - Calibre wireless connect flow
   - OPDS browser with saved servers (up to 8), search, pagination, and direct download
   - OTA update checks and installs from GitHub releases
+  - AI assistant (fork-only): ask through a home-server proxy from Home → Ask AI (or Settings → Connectivity); answers appear in a chat view with follow-up questions, and the TXT archive is kept out of recents and the Library. See [AI assistant](docs/ai-assistant.md).
 
 - **Customization**: night mode, multiple themes (Classic, Lyra, Lyra Extended, RoundedRaff), sleep screen modes including transparent overlays, front/side button remapping, status bar controls, power-button behavior, refresh cadence, and more.
 
@@ -157,6 +158,7 @@ Conversion runs the firmware repo's `lib/EpdFont/scripts/fontconvert_sdcard.py` 
 - [User Guide](./USER_GUIDE.md)
 - [Web server usage](./docs/webserver.md)
 - [Web server endpoints](./docs/webserver-endpoints.md)
+- [AI assistant (fork-only)](./docs/ai-assistant.md)
 - [Project scope](./SCOPE.md)
 - [Contributing docs](./docs/contributing/README.md)
 - [Touch and UI development](./docs/contributing/touch-and-ui.md) - how to build new screens on the FreeInkUI activity bases (UiListActivity and friends), plus build envs for the non-Xteink touch devices

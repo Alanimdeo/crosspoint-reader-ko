@@ -31,6 +31,10 @@ class RecentBooksStore : public PersistableStore<RecentBooksStore> {
   void toJson(JsonDocument& doc) const;
   bool fromJson(JsonVariantConst doc);
 
+  // True for the fork's AI transcript directory /ai/. It is readable, but it is
+  // not a book and must not enter Home recents.
+  static bool isAiTranscript(const std::string& path);
+
   // Add a book to the recent list (moves to front if already exists)
   void addBook(const std::string& path, const std::string& title, const std::string& author,
                const std::string& coverBmpPath);

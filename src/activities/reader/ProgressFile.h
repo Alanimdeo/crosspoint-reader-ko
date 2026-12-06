@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <string>
 
+#include "TxtProgress.h"
+
 namespace ProgressFile {
 
 // Writes `len` bytes of reader progress to `<cachePath>/progress.bin` without
@@ -59,6 +61,15 @@ inline bool writeAtomic(const std::string& cachePath, const uint8_t* data, size_
     return false;
   }
   return true;
+}
+
+// Point the TXT reader at a byte offset after the file grew (an appended AI
+// turn). The saved file size is part of the validity check, so both change
+// together.
+inline bool writeTxtStart(const std::string& cachePath, const uint32_t fileSize, const uint64_t offset) {
+  uint8_t data[txtprogress::BYTES];
+  txtprogress::encodeStart(data, fileSize, offset);
+  return writeAtomic(cachePath, data, sizeof(data));
 }
 
 }  // namespace ProgressFile

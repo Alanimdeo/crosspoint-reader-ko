@@ -129,6 +129,71 @@ const fui::KeyboardLayout URL_LAYOUT{URL_ROWS, 5};
 const fui::KeyboardLayout URL_SHIFT_LAYOUT{URL_SHIFT_ROWS, 5};
 const fui::KeyboardLayout URL_SNIPPET_LAYOUT{URL_SNIP_ROWS, 4};
 
+// Korean 2-beolsik. Labels are compatibility jamo (the built-in Pretendard 10
+// carries U+3130..318F); outputs stay Latin so HangulComposer owns composition.
+// The bottom row carries 한/영 and the layout globe; this table is selected by
+// keyboard_layouts::KOREAN_LAYOUT_ID from the normal layout mask.
+constexpr int16_t KOREAN_TOGGLE_KEY = -5;
+
+#define KO(label, out, value) \
+  fui::KeyboardKey { label, out, fui::KeyKind::Normal, fui::StateNormal, value, 2, true }
+#define KOS(label, kind, value, units) \
+  fui::KeyboardKey { label, nullptr, kind, fui::StateNormal, value, units * 2, true }
+
+const fui::KeyboardKey KO_ROW1[] = {KO("ㅂ", "q", 'q'), KO("ㅈ", "w", 'w'), KO("ㄷ", "e", 'e'), KO("ㄱ", "r", 'r'),
+                                    KO("ㅅ", "t", 't'), KO("ㅛ", "y", 'y'), KO("ㅕ", "u", 'u'), KO("ㅑ", "i", 'i'),
+                                    KO("ㅐ", "o", 'o'), KO("ㅔ", "p", 'p')};
+const fui::KeyboardKey KO_ROW2[] = {KO("ㅁ", "a", 'a'), KO("ㄴ", "s", 's'), KO("ㅇ", "d", 'd'),
+                                    KO("ㄹ", "f", 'f'), KO("ㅎ", "g", 'g'), KO("ㅗ", "h", 'h'),
+                                    KO("ㅓ", "j", 'j'), KO("ㅏ", "k", 'k'), KO("ㅣ", "l", 'l')};
+const fui::KeyboardKey KO_ROW3[] = {
+    {nullptr, nullptr, fui::KeyKind::Shift, fui::StateNormal, fui::QWERTY_KEY_SHIFT, 3, true},
+    KO("ㅋ", "z", 'z'),
+    KO("ㅌ", "x", 'x'),
+    KO("ㅊ", "c", 'c'),
+    KO("ㅍ", "v", 'v'),
+    KO("ㅠ", "b", 'b'),
+    KO("ㅜ", "n", 'n'),
+    KO("ㅡ", "m", 'm'),
+    {"Del", nullptr, fui::KeyKind::Delete, fui::StateNormal, fui::QWERTY_KEY_BACKSPACE, 3, true}};
+const fui::KeyboardKey KO_SHIFT_ROW1[] = {
+    KO("ㅃ", "Q", 'Q'), KO("ㅉ", "W", 'W'), KO("ㄸ", "E", 'E'), KO("ㄲ", "R", 'R'), KO("ㅆ", "T", 'T'),
+    KO("ㅛ", "Y", 'Y'), KO("ㅕ", "U", 'U'), KO("ㅑ", "I", 'I'), KO("ㅒ", "O", 'O'), KO("ㅖ", "P", 'P')};
+const fui::KeyboardKey KO_SHIFT_ROW2[] = {KO("ㅁ", "A", 'A'), KO("ㄴ", "S", 'S'), KO("ㅇ", "D", 'D'),
+                                          KO("ㄹ", "F", 'F'), KO("ㅎ", "G", 'G'), KO("ㅗ", "H", 'H'),
+                                          KO("ㅓ", "J", 'J'), KO("ㅏ", "K", 'K'), KO("ㅣ", "L", 'L')};
+const fui::KeyboardKey KO_SHIFT_ROW3[] = {
+    {nullptr, nullptr, fui::KeyKind::Shift, fui::StateNormal, fui::QWERTY_KEY_SHIFT, 3, true},
+    KO("ㅋ", "Z", 'Z'),
+    KO("ㅌ", "X", 'X'),
+    KO("ㅊ", "C", 'C'),
+    KO("ㅍ", "V", 'V'),
+    KO("ㅠ", "B", 'B'),
+    KO("ㅜ", "N", 'N'),
+    KO("ㅡ", "M", 'M'),
+    {"Del", nullptr, fui::KeyKind::Delete, fui::StateNormal, fui::QWERTY_KEY_BACKSPACE, 3, true}};
+const fui::KeyboardKey KO_BOTTOM[] = {
+    KOS("?123", fui::KeyKind::Mode, fui::QWERTY_KEY_MODE, 2), KOS("한/영", fui::KeyKind::Normal, KOREAN_TOGGLE_KEY, 2),
+    KOS(nullptr, fui::KeyKind::Lang, fui::QWERTY_KEY_LANG, 1),
+    KOS("Space", fui::KeyKind::Space, fui::QWERTY_KEY_SPACE, 3), KOS("OK", fui::KeyKind::Ok, fui::QWERTY_KEY_ENTER, 2)};
+
+#undef KO
+#undef KOS
+
+const fui::KeyboardRow KO_ROWS[] = {
+    {URL_NUM_ROW, 10, 0}, {KO_ROW1, 10, 0}, {KO_ROW2, 9, 1}, {KO_ROW3, 9, 0}, {KO_BOTTOM, 5, 0}};
+const fui::KeyboardRow KO_SHIFT_ROWS[] = {
+    {URL_NUM_ROW, 10, 0}, {KO_SHIFT_ROW1, 10, 0}, {KO_SHIFT_ROW2, 9, 1}, {KO_SHIFT_ROW3, 9, 0}, {KO_BOTTOM, 5, 0}};
+const fui::KeyboardRow KO_EN_ROWS[] = {
+    {URL_NUM_ROW, 10, 0}, {URL_ROW1, 10, 0}, {URL_ROW2, 9, 1}, {URL_ROW3, 9, 0}, {KO_BOTTOM, 5, 0}};
+const fui::KeyboardRow KO_EN_SHIFT_ROWS[] = {
+    {URL_NUM_ROW, 10, 0}, {URL_SHIFT_ROW1, 10, 0}, {URL_SHIFT_ROW2, 9, 1}, {URL_SHIFT_ROW3, 9, 0}, {KO_BOTTOM, 5, 0}};
+
+const fui::KeyboardLayout KO_LAYOUT{KO_ROWS, 5};
+const fui::KeyboardLayout KO_SHIFT_LAYOUT{KO_SHIFT_ROWS, 5};
+const fui::KeyboardLayout KO_EN_LAYOUT{KO_EN_ROWS, 5};
+const fui::KeyboardLayout KO_EN_SHIFT_LAYOUT{KO_EN_SHIFT_ROWS, 5};
+
 }  // namespace
 
 void KeyboardEntryActivity::onEnter() {
@@ -143,6 +208,13 @@ void KeyboardEntryActivity::onEnter() {
   shifted = false;
   symbols = false;
   urlPanel = false;
+  // Password-style fields start in English even when the UI language selects
+  // Korean; the Korean layout keeps its 한/영 key on the English layer.
+  const bool latinFirst = preferLatin || inputType == InputType::Password;
+  koreanMode = layoutId == keyboard_layouts::KOREAN_LAYOUT_ID && !latinFirst;
+  composer.commit();
+  compositionStart = text.length();
+  compositionLen = 0;
   cursorMode = false;
   togglePos = false;
   passwordVisible = false;
@@ -169,6 +241,10 @@ const fui::KeyboardLayout& KeyboardEntryActivity::currentLayout() const {
   if (inputType == InputType::Url) {
     if (urlPanel) return URL_SNIPPET_LAYOUT;
     return shifted ? URL_SHIFT_LAYOUT : URL_LAYOUT;
+  }
+  if (layoutId == keyboard_layouts::KOREAN_LAYOUT_ID) {
+    if (koreanMode) return shifted ? KO_SHIFT_LAYOUT : KO_LAYOUT;
+    return shifted ? KO_EN_SHIFT_LAYOUT : KO_EN_LAYOUT;
   }
   return fui::builtinKeyboardLayout(layoutId, shifted, false, /*numberRow=*/true, showLangKey);
 }
@@ -263,6 +339,57 @@ void KeyboardEntryActivity::insertUtf8(const char* out) {
   cursorPos += n;
 }
 
+bool KeyboardEntryActivity::feedHangul(const char key) {
+  if (compositionStart > text.length()) compositionStart = text.length();
+  if (compositionLen > text.length() - compositionStart) compositionLen = text.length() - compositionStart;
+  if (compositionLen == 0 && !composer.active()) compositionStart = cursorPos;
+
+  // A keystroke normally changes the current syllable in place or adds one
+  // 3-byte syllable. Only near the limit is an exact check needed; that rare
+  // path copies the composer so a rejected key leaves the composition intact.
+  const bool checkLimit = maxLength != 0;
+  hangul::Composer saved;
+  const bool haveSaved = checkLimit && text.length() + 3 > maxLength;
+  if (haveSaved) saved = composer;
+  if (!composer.feedLatin(key)) return false;
+
+  const std::string& composed = composer.text();
+  if (checkLimit && text.length() - compositionLen + composed.size() > maxLength) {
+    if (haveSaved) composer = saved;
+    return false;
+  }
+  text.replace(compositionStart, compositionLen, composed);
+  compositionLen = composed.size();
+  cursorPos = compositionStart + compositionLen;
+  return true;
+}
+
+void KeyboardEntryActivity::commitComposition() {
+  composer.commit();
+  compositionLen = 0;
+  compositionStart = cursorPos;
+}
+
+bool KeyboardEntryActivity::deleteBackward() {
+  if (koreanMode && !symbols && inputType != InputType::Url && (compositionLen > 0 || composer.active())) {
+    if (compositionStart > text.length() || compositionLen > text.length() - compositionStart) {
+      commitComposition();
+      return backspaceUtf8();
+    }
+    const size_t oldLength = compositionLen;
+    if (composer.backspace()) {
+      const std::string& composed = composer.text();
+      text.replace(compositionStart, oldLength, composed);
+      compositionLen = composed.size();
+      cursorPos = compositionStart + compositionLen;
+      if (compositionLen == 0) compositionStart = cursorPos;
+      return true;
+    }
+  }
+  commitComposition();
+  return backspaceUtf8();
+}
+
 bool KeyboardEntryActivity::backspaceUtf8() {
   if (text.empty() || cursorPos == 0) return false;
   const size_t prev = utf8Prev(text, cursorPos);
@@ -283,6 +410,7 @@ bool KeyboardEntryActivity::activateValue(const int16_t value, const bool longPr
     case fui::QWERTY_KEY_MODE:
       delPressCount = 0;
       hintVisible = false;
+      commitComposition();
       if (urlPanel) {
         urlPanel = false;
       } else {
@@ -294,11 +422,13 @@ bool KeyboardEntryActivity::activateValue(const int16_t value, const bool longPr
     case fui::QWERTY_KEY_LANG: {
       delPressCount = 0;
       hintVisible = false;
+      commitComposition();
       const fui::KeyboardLayoutId nextId = keyboard_layouts::next(layoutId);
       // The non-Latin tables draw the key even with one layout enabled; a
       // full-screen e-ink repaint for an unchanged keyboard costs a second.
       if (nextId == layoutId) return false;
       layoutId = nextId;
+      koreanMode = layoutId == keyboard_layouts::KOREAN_LAYOUT_ID;
       // Shift is per-layer: carrying it across would strand the new layout in
       // upper case. Row widths differ between scripts (Cyrillic runs 12/11/11
       // against Latin's 10/9/9), so the selection has to be re-clamped.
@@ -306,19 +436,33 @@ bool KeyboardEntryActivity::activateValue(const int16_t value, const bool longPr
       clampSelection();
       return true;
     }
+    case KOREAN_TOGGLE_KEY:
+      delPressCount = 0;
+      hintVisible = false;
+      commitComposition();
+      koreanMode = !koreanMode;
+      shifted = false;
+      symbols = false;
+      clampSelection();
+      return true;
     case URL_PANEL_KEY:
       delPressCount = 0;
       hintVisible = false;
+      commitComposition();
       urlPanel = !urlPanel;
       symbols = false;
       shifted = false;
       clampSelection();
       return true;
     case fui::QWERTY_KEY_ENTER:
+      commitComposition();
       onComplete(text);
       return false;
     case fui::QWERTY_KEY_BACKSPACE:
       if (longPress) {
+        composer.commit();
+        compositionStart = 0;
+        compositionLen = 0;
         text.clear();
         cursorPos = 0;
         return true;
@@ -328,7 +472,7 @@ bool KeyboardEntryActivity::activateValue(const int16_t value, const bool longPr
         hintVisible = true;
         hintShowTime = millis();
       }
-      backspaceUtf8();
+      deleteBackward();
       return true;
     default: {
       delPressCount = 0;
@@ -338,6 +482,20 @@ bool KeyboardEntryActivity::activateValue(const int16_t value, const bool longPr
       const char* out = longPress ? fui::keyboardAltOutputFor(layer, value) : nullptr;
       if (!out) out = fui::keyboardOutputFor(layer, value);
       if (!out) return false;
+      // A Korean key has no alternate output; hold and tap both feed the
+      // composer, otherwise a hold would insert the Latin key's letter.
+      if (koreanMode && !symbols && inputType != InputType::Url && out[0] != '\0' &&
+          ((out[0] >= 'a' && out[0] <= 'z') || (out[0] >= 'A' && out[0] <= 'Z'))) {
+        if (feedHangul(out[0])) {
+          if (shifted && !symbols) {
+            shifted = false;
+            clampSelection();
+          }
+          return true;
+        }
+        return false;
+      }
+      commitComposition();
       insertUtf8(out);
       if (shifted && !symbols) {
         shifted = false;  // shift auto-releases after one character
@@ -352,6 +510,9 @@ bool KeyboardEntryActivity::clearAllOrAltOnSelected() {
   const fui::KeyboardKey* key = selectedKey();
   if (!key) return false;
   if (key->value == fui::QWERTY_KEY_BACKSPACE) {
+    composer.commit();
+    compositionStart = 0;
+    compositionLen = 0;
     text.clear();
     cursorPos = 0;
     return true;
@@ -359,6 +520,13 @@ bool KeyboardEntryActivity::clearAllOrAltOnSelected() {
   // Explicit alts and the letter case-flip, same as touch long-press.
   const char* alt = fui::keyboardAltOutputFor(currentLayout(), key->value);
   if (alt) {
+    // Korean keys have no explicit alt; the case flip is the next jamo layer.
+    // Feed it through the composer instead of inserting the Latin letter.
+    if (koreanMode && !symbols && inputType != InputType::Url &&
+        ((alt[0] >= 'a' && alt[0] <= 'z') || (alt[0] >= 'A' && alt[0] <= 'Z'))) {
+      return feedHangul(alt[0]);
+    }
+    commitComposition();
     insertUtf8(alt);
     return true;
   }
@@ -546,6 +714,7 @@ void KeyboardEntryActivity::loop() {
   size_t touchedCursorPos = 0;
   if (mappedInput.wasScreenTapped(tx, ty) && cursorPositionFromPoint(tx, ty, touchedCursorPos)) {
     haptic_feedback::touchAction();
+    commitComposition();
     cursorPos = std::min(touchedCursorPos, text.length());
     // The masked text field maps taps per byte; snap back to a boundary so
     // the cursor never lands inside a multi-byte character.
@@ -595,6 +764,7 @@ void KeyboardEntryActivity::loop() {
 
   if (upHeld && !upLongHandled && mappedInput.isPressed(MappedInputManager::Button::Up) &&
       mappedInput.getHeldTime() > LONG_PRESS_MS) {
+    commitComposition();
     cursorMode = true;
     upLongHandled = true;
     hintVisible = true;
@@ -647,6 +817,7 @@ void KeyboardEntryActivity::loop() {
         togglePos = false;
         requestUpdate();
       } else if (cursorPos > 0) {
+        commitComposition();
         cursorPos = utf8Prev(text, cursorPos);
         requestUpdate();
       }
@@ -683,6 +854,7 @@ void KeyboardEntryActivity::loop() {
       rightLongHandled = false;
     }
     if (cursorMode && !togglePos && cursorPos < text.length()) {
+      commitComposition();
       cursorPos = utf8Next(text, cursorPos);
       requestUpdate();
     }
@@ -999,8 +1171,10 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   props.inputMask = static_cast<uint16_t>(fui::InputTouch | fui::InputLongPress);
   props.selectedIndex = (cursorMode || mappedInput.hasTouch()) ? -1 : static_cast<int16_t>(selectedLogicalIndex());
   // The 12-column Arabic rows need the smaller font for wide isolated letters.
-  props.labelText.font = layoutId == fui::KeyboardLayoutId::ArabicAr && !symbols ? fui::GfxRendererTarget::FONT_SMALL
-                                                                                 : fui::GfxRendererTarget::FONT_BODY;
+  const bool koreanLayer = layoutId == keyboard_layouts::KOREAN_LAYOUT_ID && !symbols && inputType != InputType::Url;
+  props.labelText.font = (!koreanLayer && layoutId == fui::KeyboardLayoutId::ArabicAr && !symbols)
+                             ? fui::GfxRendererTarget::FONT_SMALL
+                             : fui::GfxRendererTarget::FONT_BODY;
   props.altText.font = fui::GfxRendererTarget::FONT_SMALL;
   props.gap = props.rowGap = static_cast<int16_t>(keyboardGap(metrics));
   if (urlPanel) props.uniformKeyWidth = false;  // Shortcut rows stretch independently.

@@ -23,6 +23,7 @@
 #include "MappedInputManager.h"
 #include "OpdsServerStore.h"
 #include "RecentBooksStore.h"
+#include "activities/ai/AiSessionActivity.h"
 #include "components/UITheme.h"
 #include "components/themes/dos/DosTheme.h"
 #include "fontIds.h"
@@ -35,7 +36,7 @@ constexpr unsigned long LONG_PRESS_MS = 1000;
 }  // namespace
 
 int HomeActivity::getMenuItemCount() const {
-  int count = 4;  // File Browser, Library, File transfer, Settings
+  int count = 5;  // File Browser, Library, File transfer, Ask AI, Settings
   if (!recentBooks.empty()) {
     count += recentBooks.size();
   }
@@ -43,6 +44,13 @@ int HomeActivity::getMenuItemCount() const {
     count++;
   }
   return count;
+}
+
+bool HomeActivity::showContinueInMenu() const {
+  // Keep the menu to six rows: with a library slot, the recent cover is still
+  // selectable at index 0, so the duplicate Continue row would only overflow.
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  return metrics.homeContinueReadingInMenu && !recentBooks.empty() && !hasLibrarySlot();
 }
 
 void HomeActivity::loadRecentBooks(int maxBooks) {
@@ -354,6 +362,9 @@ void HomeActivity::loop() {
       case HomeMenuItem::FILE_TRANSFER:
         onFileTransferOpen();
         break;
+      case HomeMenuItem::ASK_AI:
+        onAskAiOpen();
+        break;
       case HomeMenuItem::SETTINGS_MENU:
         onSettingsOpen();
         break;
@@ -485,8 +496,10 @@ void HomeActivity::loop() {
       dosTheme ? DosTheme::homeLayout(renderer, static_cast<int>(recentBooks.size())) : DosHomeLayout{};
   const int menuTop = dosTheme ? dosLayout.menuRowsTop
                                : metrics.homeTopPadding + metrics.homeCoverTileHeight + metrics.homeMenuTopOffset;
-  const int renderedMenuCount =
-      menuCount - (metrics.homeContinueReadingInMenu ? 0 : static_cast<int>(recentBooks.size()));
+  const int menuHeight =
+      dosTheme ? dosLayout.menu.height
+               : renderer.getScreenHeight() - menuTop - metrics.buttonHintsHeight - metrics.verticalSpacing;
+  const int renderedMenuCount = menuCount - (showContinueInMenu() ? 0 : static_cast<int>(recentBooks.size()));
   int menuRow = -1;
   // Row height from the theme, not the metrics table: RoundedRaff draws
   // font-derived rows and the touch grid must match the visuals exactly.
@@ -495,12 +508,11 @@ void HomeActivity::loop() {
                : GUI.getMenuRowHeight(renderer);
   const int menuRowStep =
       dosTheme ? DosTheme::homeMenuRowStep(renderer, renderedMenuCount, static_cast<int>(recentBooks.size()))
-               : menuRowHeight + metrics.menuSpacing;
+               : GUI.getMenuRowStep(renderer, renderedMenuCount, menuHeight);
   const auto menuTouch =
       mappedInput.rowTouch(menuRow, menuTop, menuRowStep, renderedMenuCount, 0, INT32_MAX, menuRowHeight);
   if (menuTouch != MappedInputManager::RowTouch::None) {
-    const int touchedIndex =
-        metrics.homeContinueReadingInMenu ? menuRow : menuRow + static_cast<int>(recentBooks.size());
+    const int touchedIndex = showContinueInMenu() ? menuRow : menuRow + static_cast<int>(recentBooks.size());
     if (menuTouch == MappedInputManager::RowTouch::Down) {
       if (selectorIndex != touchedIndex) {
         selectorIndex = touchedIndex;
@@ -591,30 +603,29 @@ void HomeActivity::render(RenderLock&&) {
   }
 
   // Build menu items dynamically
-  std::vector<const char*> menuItems = {tr(STR_BROWSE_FILES), tr(STR_LIBRARY), tr(STR_FILE_TRANSFER),
+  std::vector<const char*> menuItems = {tr(STR_BROWSE_FILES), tr(STR_LIBRARY), tr(STR_FILE_TRANSFER), tr(STR_ASK_AI),
                                         tr(STR_SETTINGS_TITLE)};
-  std::vector<UIIcon> menuIcons = {Folder, Library, Transfer, Settings};
+  std::vector<UIIcon> menuIcons = {Folder, Library, Transfer, Ai, Settings};
 
   if (hasLibrarySlot()) {
     menuItems.insert(menuItems.begin() + 2, hasPlugins ? tr(STR_PLUGINS) : tr(STR_OPDS_BROWSER));
     menuIcons.insert(menuIcons.begin() + 2, Plugins);
   }
 
-  if (metrics.homeContinueReadingInMenu && !recentBooks.empty()) {
+  if (showContinueInMenu()) {
     // Insert Continue Reading at the top if enabled in theme
     menuItems.insert(menuItems.begin(), tr(STR_CONTINUE_READING));
     menuIcons.insert(menuIcons.begin(), Book);
   }
 
+  const int menuTop = metrics.homeTopPadding + metrics.homeCoverTileHeight + metrics.homeMenuTopOffset;
   const Rect menuRect =
       dosTheme ? dosLayout.menu
-               : Rect{content.x, metrics.homeTopPadding + metrics.homeCoverTileHeight + metrics.homeMenuTopOffset,
-                      content.width,
-                      pageHeight - (metrics.headerHeight + metrics.homeTopPadding + metrics.verticalSpacing +
-                                    metrics.homeMenuTopOffset + metrics.buttonHintsHeight)};
+               : Rect{content.x, menuTop, content.width,
+                      std::max(0, pageHeight - menuTop - metrics.buttonHintsHeight - metrics.verticalSpacing)};
   GUI.drawButtonMenu(
       renderer, menuRect, static_cast<int>(menuItems.size()),
-      metrics.homeContinueReadingInMenu ? selectorIndex : selectorIndex - recentBooks.size(),
+      showContinueInMenu() ? selectorIndex : selectorIndex - recentBooks.size(),
       [&menuItems](int index) { return std::string(menuItems[index]); },
       [&menuIcons](int index) { return menuIcons[index]; });
 
@@ -653,3 +664,12 @@ void HomeActivity::onFileTransferOpen() { activityManager.goToFileTransfer(); }
 void HomeActivity::onOpdsBrowserOpen() { activityManager.goToBrowser(); }
 
 void HomeActivity::onPluginsOpen() { activityManager.goToPlugins(hasOpdsServers); }
+
+void HomeActivity::onAskAiOpen() {
+  auto activity = makeUniqueNoThrow<AiSessionActivity>(renderer, mappedInput);
+  if (!activity) {
+    LOG_ERR("HOME", "OOM: AiSessionActivity");
+    return;
+  }
+  startActivityForResult(std::move(activity), [this](const ActivityResult&) { requestUpdate(); });
+}

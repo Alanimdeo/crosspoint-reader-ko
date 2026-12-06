@@ -35,6 +35,7 @@ enum class SettingAction {
   KeyboardLayouts,
   HomeButton,
   About,
+  AskAi,
 };
 
 struct SettingInfo {

@@ -74,6 +74,8 @@ TEST(LibraryBookFileTest, RejectsSystemFoldersWithoutHidingOrdinaryTextBooks) {
   EXPECT_FALSE(isLibraryBookFile("/XTCache/fontPos.txt"));
   EXPECT_FALSE(isLibraryBookFile("/Backup/XTCache/epub/book/language.txt"));
   EXPECT_FALSE(isLibraryBookFile("/System Volume Information/notes.txt"));
+  EXPECT_FALSE(isLibraryBookFile("/ai/ai-0001 first question.txt"));
+  EXPECT_FALSE(isLibraryBookFile("/ai/archived chat.txt"));
   EXPECT_TRUE(isLibraryBookFile("/fontPos.txt"));
   EXPECT_TRUE(isLibraryBookFile("/language.txt"));
   EXPECT_TRUE(isLibraryBookFile("/XTCacheArchive/book.txt"));
@@ -95,6 +97,15 @@ TEST_F(LibraryBuilderTest, SkipsSystemFolderContents) {
   EXPECT_EQ(fake::directoryEntriesByPath["/XTCache/fontPos.txt"], 0u);
   EXPECT_EQ(fake::directoryEntriesByPath["/XTCache/epub"], 0u);
   EXPECT_EQ(fake::directoryEntriesByPath["/System Volume Information/notes.txt"], 0u);
+}
+
+TEST_F(LibraryBuilderTest, SkipsAiTranscripts) {
+  fake::add("/ai/ai-0001 hello.txt");
+  initial();
+
+  LibraryIndexFile index;
+  ASSERT_TRUE(index.open(INDEX));
+  EXPECT_EQ(index.header().bookCount, 2u);
 }
 
 TEST_F(LibraryBuilderTest, XtcTitleAndAuthorComeFromTheFile) {
