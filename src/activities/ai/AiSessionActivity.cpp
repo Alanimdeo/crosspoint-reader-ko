@@ -13,8 +13,8 @@
 #include <vector>
 
 #include "AskAiActivity.h"
+#include "ai/AiConversation.h"
 #include "ai/LlmConfig.h"
-#include "ai/LlmProtocol.h"
 #include "components/UITheme.h"
 
 namespace fui = freeink::ui;
@@ -27,6 +27,14 @@ struct Entry {
   std::string path;
   std::string title;
 };
+
+const char* taskStatusLabel(const std::string& status) {
+  if (status == "running" || status == "downloading") return tr(STR_AI_TASK_RUNNING);
+  if (status == "permission") return tr(STR_AI_TASK_PERMISSION);
+  if (status == "done") return tr(STR_AI_TASK_DONE);
+  if (status == "failed") return tr(STR_AI_TASK_FAILED);
+  return "";
+}
 
 std::string conversationTitle(const std::string& path) {
   std::string title = FsHelpers::getFileNameWithoutExtension(path);
@@ -46,7 +54,7 @@ void AiSessionActivity::onEnter() {
 
 void AiSessionActivity::refresh() {
   LLM_CONFIG.loadFromFile();
-  configured = LLM_CONFIG.isConfigured() && ai::validEndpoint(LLM_CONFIG.getEndpoint());
+  configured = LLM_CONFIG.hasUsableEndpoint();
 
   std::vector<Entry> entries;
   if (configured) {
@@ -89,15 +97,19 @@ void AiSessionActivity::refresh() {
       }
 
       std::string continueTitle;
+      std::string continueStatus;
       if (!continuePath.empty()) {
         const auto found = std::find_if(entries.begin(), entries.end(),
                                         [&](const Entry& entry) { return entry.path == continuePath; });
         continueTitle = found != entries.end() ? found->title : conversationTitle(continuePath);
+        std::string job;
+        std::string question;
+        ai::Conversation::readTaskFor(continuePath, job, continueStatus, question);
       }
 
-      rows.reserve(2 + std::min(entries.size(), MAX_HISTORY));
-      rowLabels.reserve(2 + std::min(entries.size(), MAX_HISTORY));
-      rowValues.reserve(2 + std::min(entries.size(), MAX_HISTORY));
+      rows.reserve(3 + std::min(entries.size(), MAX_HISTORY));
+      rowLabels.reserve(3 + std::min(entries.size(), MAX_HISTORY));
+      rowValues.reserve(3 + std::min(entries.size(), MAX_HISTORY));
 
       const auto addRow = [&](std::string label, std::string value, const int action) {
         rowLabels.push_back(std::move(label));
@@ -107,14 +119,27 @@ void AiSessionActivity::refresh() {
       };
 
       addRow(tr(STR_AI_NEW), "", 0);
-      if (!continuePath.empty()) addRow(tr(STR_AI_CONTINUE), continueTitle, 1);
+      if (!continuePath.empty()) {
+        std::string continueValue = continueTitle;
+        const char* statusLabel = taskStatusLabel(continueStatus);
+        if (*statusLabel != '\0') {
+          if (!continueValue.empty()) continueValue += " - ";
+          continueValue += statusLabel;
+        }
+        addRow(tr(STR_AI_CONTINUE), std::move(continueValue), 1);
+      }
+      addRow(tr(STR_AI_NEW_TASK), "", 2);
 
       size_t historyCount = 0;
       for (const auto& entry : entries) {
         if (entry.path == continuePath) continue;
         if (historyCount >= MAX_HISTORY) break;
         historyPaths.push_back(entry.path);
-        addRow(entry.title, "", static_cast<int>(2 + historyCount));
+        std::string job;
+        std::string status;
+        std::string question;
+        ai::Conversation::readTaskFor(entry.path, job, status, question);
+        addRow(entry.title, taskStatusLabel(status), static_cast<int>(3 + historyCount));
         ++historyCount;
       }
 
@@ -139,13 +164,15 @@ void AiSessionActivity::activateIndex(const int index) {
   std::string path;
   if (action == 1) {
     path = continuePath;
-  } else if (action >= 2) {
-    const size_t history = static_cast<size_t>(action - 2);
+  } else if (action >= 3) {
+    const size_t history = static_cast<size_t>(action - 3);
     if (history >= historyPaths.size()) return;
     path = historyPaths[history];
   }
 
-  auto activity = makeUniqueNoThrow<AskAiActivity>(renderer, mappedInput, action == 0, path);
+  const bool newConversation = action == 0 || action == 2;
+  const bool taskMode = action == 2;
+  auto activity = makeUniqueNoThrow<AskAiActivity>(renderer, mappedInput, newConversation, path, taskMode);
   if (!activity) {
     LOG_ERR("AI", "OOM: AskAiActivity");
     return;

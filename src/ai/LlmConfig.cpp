@@ -5,6 +5,8 @@
 
 #include <algorithm>
 
+#include "LlmProtocol.h"
+
 namespace {
 constexpr char CONFIG_VERSION_KEY[] = "cfgVersion";
 constexpr uint8_t CONFIG_VERSION = 1;
@@ -29,6 +31,7 @@ void LlmConfig::toJson(JsonDocument& doc) const {
   }
 
   doc["sessionTxt"] = sessionTxt;
+  doc["autoAccept"] = autoAccept;
 }
 
 bool LlmConfig::fromJson(JsonVariantConst doc) {
@@ -60,10 +63,13 @@ bool LlmConfig::fromJson(JsonVariantConst doc) {
   for (; index < MAX_HEADERS; ++index) headers[index] = HttpHeader{};
 
   sessionTxt = clamp(doc["sessionTxt"] | "", MAX_SESSION_PATH);
+  autoAccept = doc["autoAccept"] | false;
   return true;
 }
 
 void LlmConfig::setEndpoint(const std::string& value) { endpoint = clamp(value, MAX_ENDPOINT); }
+
+bool LlmConfig::hasUsableEndpoint() const { return endpoint.empty() || ai::validEndpoint(endpoint); }
 
 void LlmConfig::setModel(const std::string& value) { model = clamp(value, MAX_MODEL); }
 

@@ -1,5 +1,6 @@
 #include "AiConversation.h"
 
+#include <ArduinoJson.h>
 #include <HalStorage.h>
 #include <I18n.h>
 #include <Logging.h>
@@ -72,6 +73,77 @@ std::string deriveCtxPath(const std::string& txtPath) {
   return ctx;
 }
 
+std::string deriveTaskPath(const std::string& txtPath) {
+  const size_t slash = txtPath.rfind('/');
+  const std::string name = slash == std::string::npos ? txtPath : txtPath.substr(slash + 1);
+  if (name.size() < 4 || name.compare(0, 3, "ai-") != 0) return {};
+
+  char* end = nullptr;
+  const unsigned index = strtoul(name.c_str() + 3, &end, 10);
+  if (end == name.c_str() + 3) return {};
+
+  char task[96];
+  snprintf(task, sizeof(task), "%s/ai-%04u.task.json", AI_DIR, index);
+  return task;
+}
+
+bool readTaskFile(const std::string& path, std::string& job, std::string& status, std::string& question) {
+  job.clear();
+  status.clear();
+  question.clear();
+  if (path.empty()) return false;
+  HalFile file = Storage.open(path.c_str(), O_RDONLY);
+  if (!file) return false;
+  const size_t size = file.size();
+  if (size == 0 || size > 4096) {
+    file.close();
+    return false;
+  }
+  std::string text;
+  text.resize(size);
+  const int got = file.read(&text[0], size);
+  file.close();
+  if (got <= 0) return false;
+  text.resize(static_cast<size_t>(got));
+
+  JsonDocument doc;
+  if (deserializeJson(doc, text) != DeserializationError::Ok) return false;
+  job = doc["job"] | "";
+  status = doc["status"] | "";
+  question = doc["question"] | "";
+  if (job.empty() || status.empty()) return false;
+  return true;
+}
+
+bool writeTaskFile(const std::string& path, const std::string& job, const char* status, const std::string& question) {
+  if (path.empty() || job.empty() || status == nullptr || *status == '\0') return false;
+  JsonDocument doc;
+  doc["job"] = job;
+  doc["status"] = status;
+  std::string clipped = truncateUtf8(question, 500, false);
+  doc["question"] = clipped;
+  String out;
+  serializeJson(doc, out);
+
+  const std::string tmp = path + ".tmp";
+  HalFile file = Storage.open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC);
+  if (!file) return false;
+  const bool ok = file.write(reinterpret_cast<const uint8_t*>(out.c_str()), out.length()) == out.length();
+  file.close();
+  if (!ok) {
+    Storage.remove(tmp.c_str());
+    return false;
+  }
+  if (!Storage.rename(tmp.c_str(), path.c_str())) {
+    Storage.remove(path.c_str());
+    if (!Storage.rename(tmp.c_str(), path.c_str())) {
+      Storage.remove(tmp.c_str());
+      return false;
+    }
+  }
+  return true;
+}
+
 bool writeAll(HalFile& file, const std::string& text) {
   if (text.empty()) return true;
   return file.write(reinterpret_cast<const uint8_t*>(text.data()), text.size()) == text.size();
@@ -90,11 +162,14 @@ bool Conversation::startNew(const std::string& question) {
   snprintf(base, sizeof(base), "ai-%04u %s", index, stem.c_str());
   txtPath = std::string(AI_DIR) + "/" + base + ".txt";
   ctxPath = deriveCtxPath(txtPath);
+  taskPath = deriveTaskPath(txtPath);
 
-  if (txtPath.size() > LlmConfig::MAX_SESSION_PATH || ctxPath.empty() || ctxPath.size() > LlmConfig::MAX_SESSION_PATH) {
+  if (txtPath.size() > LlmConfig::MAX_SESSION_PATH || ctxPath.empty() || ctxPath.size() > LlmConfig::MAX_SESSION_PATH ||
+      taskPath.empty() || taskPath.size() > LlmConfig::MAX_SESSION_PATH) {
     LOG_ERR("AI", "Conversation path too long");
     txtPath.clear();
     ctxPath.clear();
+    taskPath.clear();
     return false;
   }
   return true;
@@ -109,14 +184,17 @@ bool Conversation::commitSession() {
 void Conversation::discard() {
   txtPath.clear();
   ctxPath.clear();
+  taskPath.clear();
 }
 
 bool Conversation::open(const std::string& path) {
   txtPath.clear();
   ctxPath.clear();
+  taskPath.clear();
   if (path.empty() || !Storage.exists(path.c_str())) return false;
   txtPath = path;
   ctxPath = deriveCtxPath(txtPath);
+  taskPath = deriveTaskPath(txtPath);
   if (!ctxPath.empty() && !repairContextTail()) {
     LOG_ERR("AI", "Could not repair the conversation context tail");
   }
@@ -124,6 +202,39 @@ bool Conversation::open(const std::string& path) {
 }
 
 bool Conversation::resume() { return open(LLM_CONFIG.getSessionTxt()); }
+
+bool Conversation::startTask(const std::string& question) {
+  if (!startNew(question)) return false;
+  if (taskPath.empty()) {
+    discard();
+    return false;
+  }
+  HalFile file = Storage.open(txtPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC);
+  if (!file) {
+    discard();
+    return false;
+  }
+  file.close();
+  return true;
+}
+
+bool Conversation::saveTask(const std::string& job, const char* status, const std::string& question) {
+  if (!valid()) return false;
+  if (taskPath.empty()) taskPath = deriveTaskPath(txtPath);
+  return writeTaskFile(taskPath, job, status, question);
+}
+
+bool Conversation::loadTask(std::string& job, std::string& status, std::string& question) const {
+  const std::string& path = taskPath.empty() ? deriveTaskPath(txtPath) : taskPath;
+  return readTaskFile(path, job, status, question);
+}
+
+bool Conversation::hasTask() const { return !taskPath.empty() && Storage.exists(taskPath.c_str()); }
+
+bool Conversation::readTaskFor(const std::string& txtPath, std::string& job, std::string& status,
+                               std::string& question) {
+  return readTaskFile(deriveTaskPath(txtPath), job, status, question);
+}
 
 bool Conversation::repairContextTail() {
   if (ctxPath.empty()) return true;
@@ -154,18 +265,22 @@ bool Conversation::repairContextTail() {
 }
 
 bool Conversation::appendTurnFromFile(const std::string& question, const char* answerPath, const size_t answerSize,
-                                      size_t& turnOffset, size_t& newSize) {
+                                      size_t& turnOffset, size_t& newSize, const bool task) {
   if (!valid() || answerSize == 0) return false;
   if (!ensureDirs()) return false;
   if (!ctxPath.empty() && !repairContextTail()) LOG_ERR("AI", "Could not repair the conversation context tail");
 
-  const bool isNew = !Storage.exists(txtPath.c_str());
+  bool isNew = !Storage.exists(txtPath.c_str());
   bool needsNewline = false;
   if (!isNew) {
     HalFile tail;
     if (Storage.openFileForRead("AI", txtPath.c_str(), tail)) {
       const size_t size = tail.size();
-      if (size > 0 && tail.seek(size - 1)) needsNewline = tail.read() != '\n';
+      if (size == 0) {
+        isNew = true;
+      } else if (tail.seek(size - 1)) {
+        needsNewline = tail.read() != '\n';
+      }
     }
   }
   HalFile txt = Storage.open(txtPath.c_str(), O_WRONLY | O_CREAT | O_APPEND);
@@ -207,6 +322,7 @@ bool Conversation::appendTurnFromFile(const std::string& question, const char* a
   }
 
   if (!writeAll(txt, "\n\n")) return rollback();
+  if (task && !writeAll(txt, transcript::TASK_END_MARKER)) return rollback();
   txt.flush();
   newSize = txt.size();
 
@@ -273,6 +389,27 @@ bool Conversation::context(std::string& out) const {
   if (got <= 0) return false;
   tail.resize(static_cast<size_t>(got));
   return selectContextLines(tail, dropFirstPartial, kContextMessages, out);
+}
+
+bool Conversation::taskTurnComplete() const {
+  if (!valid()) return false;
+  HalFile file;
+  if (!Storage.openFileForRead("AI", txtPath.c_str(), file)) return false;
+  const size_t size = file.size();
+  const size_t markerSize = strlen(transcript::TASK_END_MARKER);
+  if (size < markerSize || !file.seek(size - markerSize)) return false;
+  char tail[32];
+  if (markerSize >= sizeof(tail)) return false;
+  const int got = file.read(tail, markerSize);
+  return got == static_cast<int>(markerSize) && memcmp(tail, transcript::TASK_END_MARKER, markerSize) == 0;
+}
+
+bool Conversation::resetTranscript() {
+  if (!valid()) return false;
+  HalFile file = Storage.open(txtPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC);
+  if (!file) return false;
+  file.close();
+  return true;
 }
 
 bool Conversation::lastTurn(size_t& offset, size_t& end, const size_t maxSpan) const {

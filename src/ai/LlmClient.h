@@ -38,16 +38,27 @@ struct JobStatus {
   bool ready = false;
   bool failed = false;
   bool localError = false;  // synthesized here; message is not user-facing
+  bool permission = false;
   uint32_t bytes = 0;
   std::string message;
+  std::string permissionId;
+  std::string permissionAction;
+  std::string permissionResource;
   int httpStatus = 0;
+};
+
+struct ModelInfo {
+  std::string id;
+  std::string name;
 };
 
 // Talks to the companion proxy in server/ai-proxy:
 //   POST <base>/v1/ask              -> {"job": "..."}
-//   GET  <base>/v1/jobs/<job>       -> {"status","bytes","message"}
+//   GET  <base>/v1/jobs/<job>       -> {"status","bytes","message","permission"}
 //   GET  <base>/v1/jobs/<job>/chunk -> bytes
+//   POST <base>/v1/jobs/<job>/permission -> approve/reject a tool request
 //   DELETE <base>/v1/jobs/<job>
+//   GET  <base>/v1/models           -> {"models":[...]}
 // The transport is deliberately separate from HttpDownloader/pluginhttp: it
 // needs a short connect window, a long poll/read deadline, readable backend
 // errors, and a keep-alive TLS session across many small requests. Keep the
@@ -58,8 +69,14 @@ class LlmClient {
 
   StartResult start(const std::string& body, const std::function<bool()>& shouldAbort);
   JobStatus status(const std::string& job, const std::function<bool()>& shouldAbort);
+  bool replyPermission(const std::string& job, const std::string& requestId, const char* decision,
+                       const std::function<bool()>& shouldAbort);
+  bool models(std::vector<ModelInfo>& out, std::string& error);
   bool fetchChunk(const std::string& job, uint32_t offset, uint32_t length, HalFile& out, size_t& received,
                   const std::function<bool()>& shouldAbort, std::string& error);
+  // Close the keep-alive TLS session before SD/transcript work that competes
+  // for the C3 heap. The next request calls prepare() and reconnects.
+  void close();
   void remove(const std::string& job);
 
  private:

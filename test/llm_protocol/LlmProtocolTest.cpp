@@ -24,6 +24,17 @@ TEST(LlmProtocol, BuildsChatRequest) {
   EXPECT_EQ(out.find("},,{"), std::string::npos);
 }
 
+TEST(LlmProtocol, AddsAutoAcceptFlag) {
+  std::string out;
+  ASSERT_TRUE(ai::buildChatRequest("m", "", "q", out, true));
+  EXPECT_NE(out.find("\"auto_accept\":true"), std::string::npos);
+  ASSERT_TRUE(ai::buildChatRequest("m", "", "q", out, false));
+  EXPECT_NE(out.find("\"auto_accept\":false"), std::string::npos);
+  EXPECT_NE(out.find("\"task\":false"), std::string::npos);
+  ASSERT_TRUE(ai::buildChatRequest("m", "", "q", out, false, true));
+  EXPECT_NE(out.find("\"task\":true"), std::string::npos);
+}
+
 TEST(LlmProtocol, AddsContextBetweenSystemAndQuestion) {
   std::string out;
   ASSERT_TRUE(ai::buildChatRequest(
@@ -65,6 +76,31 @@ TEST(LlmProtocol, ValidEndpoint) {
   EXPECT_FALSE(ai::validEndpoint("https://bad host/v1"));
   EXPECT_FALSE(ai::validEndpoint("https://example.com/a b"));
   EXPECT_FALSE(ai::validEndpoint("https://example.com/a\r\nX-Test: 1"));
+}
+
+TEST(LlmProtocol, BuildsGatewayEndpoint) {
+  std::string out;
+  ASSERT_TRUE(ai::buildGatewayEndpoint("192.168.43.1", out));
+  EXPECT_EQ(out, "http://192.168.43.1:8080");
+  EXPECT_TRUE(ai::validEndpoint(out));
+
+  ASSERT_TRUE(ai::buildGatewayEndpoint("10.0.0.1", out));
+  EXPECT_EQ(out, "http://10.0.0.1:8080");
+}
+
+TEST(LlmProtocol, RejectsUnusableGateway) {
+  std::string out = "stale";
+  EXPECT_FALSE(ai::buildGatewayEndpoint("", out));
+  EXPECT_TRUE(out.empty());
+
+  EXPECT_FALSE(ai::buildGatewayEndpoint("0.0.0.0", out));
+  EXPECT_FALSE(ai::buildGatewayEndpoint("192.168.43", out));
+  EXPECT_FALSE(ai::buildGatewayEndpoint("192.168.43.1.5", out));
+  EXPECT_FALSE(ai::buildGatewayEndpoint("192.168.43.256", out));
+  EXPECT_FALSE(ai::buildGatewayEndpoint("192.168.43.1/x", out));
+  EXPECT_FALSE(ai::buildGatewayEndpoint("192.168.43.1:8080", out));
+  EXPECT_FALSE(ai::buildGatewayEndpoint("fe80::1", out));
+  EXPECT_TRUE(out.empty());
 }
 
 TEST(LlmProtocol, SelectsLastCompleteContextLines) {

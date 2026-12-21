@@ -1,10 +1,28 @@
 #!/bin/sh
 # Copy to start.sh, fill in the values, then: chmod 600 start.sh
-# Do not commit start.sh; it contains the provider key and device token.
-AI_UPSTREAM_URL="https://opencode.ai/inference/go/openai/v1" \
-AI_UPSTREAM_KEY="oc_sk_REPLACE_ME" \
-AI_UPSTREAM_HEADERS='{"x-opencode-session":"REPLACE_ME"}' \
-AI_MODEL="deepseek-v4.1-flash" \
+# Do not commit start.sh; it contains credentials.
+#
+# OpenCode mode: OpenCode owns the provider key and tools. The proxy discovers
+# the local service URL/password from ~/.local/state/opencode/service.json when
+# OPENCODE_URL / OPENCODE_PASSWORD are omitted. Start OpenCode before the proxy.
+AI_BACKEND=opencode \
+OPENCODE_AGENT=ereader \
+OPENCODE_DIRECTORY="$HOME/ereader-agent" \
+OPENCODE_TIMEOUT=1800 \
+OPENCODE_PERMISSION_TIMEOUT=3600 \
 AI_PROXY_TOKEN="REPLACE_WITH_A_LONG_RANDOM_TOKEN" \
+AI_AUTO_ACCEPT=0 \
+AI_JOB_TTL=86400 \
+AI_JOB_STORE="$HOME/.crosspoint-ai/jobs" \
 AI_PORT=8080 \
 python3 proxy.py
+
+# OpenAI-compatible mode (the original proxy path):
+# AI_BACKEND=openai \
+# AI_UPSTREAM_URL="https://opencode.ai/inference/go/openai/v1" \
+# AI_UPSTREAM_KEY="oc_sk_REPLACE_ME" \
+# AI_UPSTREAM_HEADERS='{"x-opencode-session":"REPLACE_ME"}' \
+# AI_MODEL="deepseek-v4.1-flash" \
+# AI_PROXY_TOKEN="REPLACE_WITH_A_LONG_RANDOM_TOKEN" \
+# AI_PORT=8080 \
+# python3 proxy.py

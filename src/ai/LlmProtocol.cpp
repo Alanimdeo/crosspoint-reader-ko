@@ -131,7 +131,7 @@ void trimToUtf8End(std::string& text) {
 }
 
 bool buildChatRequest(const std::string& model, const std::string& contextJsonLines, const std::string& question,
-                      std::string& out) {
+                      std::string& out, const bool autoAccept, const bool task) {
   out.clear();
   out.reserve(512 + contextJsonLines.size() + question.size() + model.size() * 2);
   out += "{\"model\":\"";
@@ -145,7 +145,11 @@ bool buildChatRequest(const std::string& model, const std::string& contextJsonLi
   }
   out += ",{\"role\":\"user\",\"content\":\"";
   appendJsonEscaped(out, question);
-  out += "\"}],\"stream\":false,\"max_tokens\":1200}";
+  out += "\"}],\"stream\":false,\"max_tokens\":1200,\"auto_accept\":";
+  out += autoAccept ? "true" : "false";
+  out += ",\"task\":";
+  out += task ? "true" : "false";
+  out += "}";
   return true;
 }
 
@@ -165,6 +169,39 @@ bool validEndpoint(const std::string& url) {
   const size_t path = url.find('/', hostStart);
   const std::string host = path == std::string::npos ? url.substr(hostStart) : url.substr(hostStart, path - hostStart);
   return !host.empty() && host.find(' ') == std::string::npos;
+}
+
+bool buildGatewayEndpoint(const std::string& gatewayIp, std::string& out) {
+  out.clear();
+  if (gatewayIp.empty() || gatewayIp == "0.0.0.0") return false;
+
+  // WiFi.gatewayIP() prints a dotted quad; accept only that shape so the value
+  // cannot inject a path, port, or request-line character.
+  unsigned octet = 0;
+  unsigned digits = 0;
+  unsigned dots = 0;
+  for (const char ch : gatewayIp) {
+    if (ch >= '0' && ch <= '9') {
+      octet = octet * 10 + static_cast<unsigned>(ch - '0');
+      if (++digits > 3 || octet > 255) return false;
+    } else if (ch == '.' && digits > 0) {
+      ++dots;
+      if (dots > 3) return false;
+      octet = 0;
+      digits = 0;
+    } else {
+      return false;
+    }
+  }
+  if (dots != 3 || digits == 0) return false;
+
+  char port[8];
+  snprintf(port, sizeof(port), ":%u", static_cast<unsigned>(kGatewayBackendPort));
+  out.reserve(7 + gatewayIp.size() + 5);
+  out = "http://";
+  out += gatewayIp;
+  out += port;
+  return true;
 }
 
 bool selectContextLines(const std::string& tail, const bool dropFirstPartial, const size_t maxMessages,

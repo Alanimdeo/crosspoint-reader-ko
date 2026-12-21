@@ -392,6 +392,14 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
         LLM_CONFIG.saveToFile();
       },
       "aiModel", StrId::STR_CAT_AI));
+  emit(SettingInfo::DynamicEnum(
+      StrId::STR_AI_AUTO_ACCEPT, {StrId::STR_STATE_OFF, StrId::STR_STATE_ON},
+      [] { return static_cast<uint8_t>(LLM_CONFIG.getAutoAccept() ? 1 : 0); },
+      [](const uint8_t value) {
+        LLM_CONFIG.setAutoAccept(value != 0);
+        LLM_CONFIG.saveToFile();
+      },
+      "aiAutoAccept", StrId::STR_CAT_AI));
   emit(SettingInfo::DynamicString(
            StrId::STR_AI_API_KEY, [] { return LLM_CONFIG.getApiKey(); },
            [](const std::string& value) {

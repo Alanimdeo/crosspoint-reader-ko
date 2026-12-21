@@ -238,6 +238,48 @@
     markChanged();
   }
 
+  async function enhanceAiModelSelect() {
+    const old = document.getElementById('setting-aiModel');
+    if (!old) return;
+    try {
+      const response = await fetch('/api/ai/models');
+      if (!response.ok) return;
+      const doc = await response.json();
+      const models = Array.isArray(doc.models) ? doc.models : [];
+      if (!models.length) return;
+      const current = old.value;
+      const select = document.createElement('select');
+      select.id = 'setting-aiModel';
+      select.onchange = function() { handleSettingChanged('aiModel'); };
+      const def = document.createElement('option');
+      def.value = '';
+      def.textContent = 'Default';
+      select.appendChild(def);
+      let found = false;
+      models.forEach(function(model) {
+        if (!model || !model.id) return;
+        const option = document.createElement('option');
+        option.value = String(model.id);
+        option.textContent = String(model.name || model.id);
+        if (option.value === current) {
+          option.selected = true;
+          found = true;
+        }
+        select.appendChild(option);
+      });
+      if (current && !found) {
+        const option = document.createElement('option');
+        option.value = current;
+        option.textContent = current + ' (current)';
+        option.selected = true;
+        select.appendChild(option);
+      }
+      old.replaceWith(select);
+    } catch (e) {
+      console.warn('AI model list unavailable', e);
+    }
+  }
+
   async function loadSettings() {
     try {
       const response = await fetch('/api/settings');
@@ -275,6 +317,7 @@
 
       container.innerHTML = html;
       updateSettingsVisibility();
+      enhanceAiModelSelect();
       document.getElementById('save-container').style.display = '';
       document.getElementById('saveBtn').disabled = true;
       preserveQuickResumeTimeoutOn = getControlValue('quickResumeSleepScreen') === 1;

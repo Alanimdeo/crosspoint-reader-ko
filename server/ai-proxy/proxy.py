@@ -24,6 +24,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+import opencode_backend
+
 
 def normalize_upstream_url(url: str) -> str:
     """Accept an OpenAI-compatible base URL as well as the full endpoint.
@@ -46,12 +48,25 @@ class Config:
     model: str = ""
     token: str = ""
     bind: str = "0.0.0.0"
+    # Firmware auto mode connects to <gateway>:8080; keep in sync with
+    # src/ai/LlmProtocol.h (kGatewayBackendPort).
     port: int = 8080
     max_answer_bytes: int = 256 * 1024
     max_request_bytes: int = 64 * 1024
     upstream_timeout: int = 180
-    job_ttl: int = 600
+    job_ttl: int = 3600
     max_jobs: int = 16
+    backend: str = "openai"  # openai | opencode
+    opencode_url: str = "http://127.0.0.1:4096"
+    opencode_username: str = "opencode"
+    opencode_password: str = ""
+    opencode_agent: str = "ereader"
+    opencode_directory: str = ""
+    opencode_timeout: int = 600
+    opencode_permission_timeout: int = 1800
+    opencode_models_limit: int = 40
+    auto_accept: bool = False
+    job_store: str = ""
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -62,6 +77,35 @@ class Config:
             if not isinstance(parsed, dict):
                 raise ValueError("AI_UPSTREAM_HEADERS must be a JSON object")
             headers = {str(k): str(v) for k, v in parsed.items()}
+
+        backend = os.environ.get("AI_BACKEND", "openai").strip().lower() or "openai"
+        if backend not in ("openai", "opencode"):
+            raise ValueError("AI_BACKEND must be openai or opencode")
+        auto_accept = os.environ.get("AI_AUTO_ACCEPT", "").strip().lower() in ("1", "true", "yes", "on")
+
+        # The local OpenCode service writes its URL and Basic-auth password to
+        # this state file. Read it only when the environment does not override
+        # them; the password is never logged.
+        opencode_state = None
+        state_path = os.path.join(
+            os.path.expanduser(os.environ.get("XDG_STATE_HOME", "~/.local/state")), "opencode", "service.json"
+        )
+        try:
+            with open(state_path, "r", encoding="utf-8") as handle:
+                candidate = json.load(handle)
+            if isinstance(candidate, dict):
+                opencode_state = candidate
+        except (OSError, json.JSONDecodeError):
+            pass
+        opencode_directory = os.path.expanduser(os.environ.get("OPENCODE_DIRECTORY", "").strip())
+        if backend == "opencode" and not opencode_directory:
+            opencode_directory = os.path.expanduser("~/ereader-agent")
+        opencode_url = os.environ.get("OPENCODE_URL", "").strip()
+        if not opencode_url and isinstance(opencode_state, dict):
+            opencode_url = str(opencode_state.get("url") or "").strip()
+        opencode_password = os.environ.get("OPENCODE_PASSWORD", "").strip()
+        if not opencode_password and isinstance(opencode_state, dict):
+            opencode_password = str(opencode_state.get("password") or "").strip()
 
         return cls(
             upstream_url=normalize_upstream_url(os.environ.get("AI_UPSTREAM_URL", "").strip()),
@@ -74,8 +118,19 @@ class Config:
             max_answer_bytes=int(os.environ.get("AI_MAX_ANSWER_BYTES", str(256 * 1024))),
             max_request_bytes=int(os.environ.get("AI_MAX_REQUEST_BYTES", str(64 * 1024))),
             upstream_timeout=int(os.environ.get("AI_UPSTREAM_TIMEOUT", "180")),
-            job_ttl=int(os.environ.get("AI_JOB_TTL", "600")),
+            job_ttl=int(os.environ.get("AI_JOB_TTL", "3600")),
             max_jobs=int(os.environ.get("AI_MAX_JOBS", "16")),
+            backend=backend,
+            opencode_url=opencode_url or "http://127.0.0.1:4096",
+            opencode_username=os.environ.get("OPENCODE_USERNAME", "opencode").strip() or "opencode",
+            opencode_password=opencode_password,
+            opencode_agent=os.environ.get("OPENCODE_AGENT", "ereader").strip() or "ereader",
+            opencode_directory=opencode_directory,
+            opencode_timeout=int(os.environ.get("OPENCODE_TIMEOUT", "600")),
+            opencode_permission_timeout=int(os.environ.get("OPENCODE_PERMISSION_TIMEOUT", "1800")),
+            opencode_models_limit=int(os.environ.get("OPENCODE_MODELS_LIMIT", "40")),
+            auto_accept=auto_accept,
+            job_store=os.path.expanduser(os.environ.get("AI_JOB_STORE", "").strip()),
         )
 
 
@@ -87,39 +142,121 @@ class Job:
     error: str = ""
     created: float = field(default_factory=time.monotonic)
     accessed: float = field(default_factory=time.monotonic)
+    permission_id: str = ""
+    permission_action: str = ""
+    permission_resource: str = ""
+    permission_decision: str = ""
+    permission_event: threading.Event = field(default_factory=threading.Event)
+    cancelled: threading.Event = field(default_factory=threading.Event)
 
 
 class JobStore:
-    def __init__(self, ttl: int, max_jobs: int) -> None:
+    def __init__(self, ttl: int, max_jobs: int, persist_dir: str = "") -> None:
         self._ttl = max(1, ttl)
         self._max_jobs = max(1, max_jobs)
         self._lock = threading.Lock()
         self._jobs: dict[str, Job] = {}
+        self._persist_dir = persist_dir
+        if self._persist_dir:
+            os.makedirs(self._persist_dir, exist_ok=True)
+            self._load_persisted()
+
+    def _job_file(self, job_id: str) -> str:
+        return os.path.join(self._persist_dir, f"{job_id}.json")
+
+    def _persist_locked(self, job: Job) -> None:
+        if not self._persist_dir:
+            return
+        path = self._job_file(job.id)
+        payload = {
+            "status": job.status,
+            "error": job.error,
+            "content": job.content.decode("utf-8", "replace"),
+        }
+        try:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False)
+            os.replace(tmp, path)
+        except OSError as exc:
+            print(f"[proxy] could not persist job {job.id}: {exc}", flush=True)
+
+    def _remove_file_locked(self, job_id: str) -> None:
+        if not self._persist_dir:
+            return
+        try:
+            os.remove(self._job_file(job_id))
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            print(f"[proxy] could not remove job {job_id}: {exc}", flush=True)
+
+    def _load_persisted(self) -> None:
+        try:
+            names = os.listdir(self._persist_dir)
+        except OSError:
+            return
+        for name in names:
+            if not name.endswith(".json"):
+                continue
+            path = os.path.join(self._persist_dir, name)
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    payload = json.load(handle)
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            job_id = name[:-5]
+            status = payload.get("status")
+            if status not in ("pending", "ready", "error"):
+                continue
+            job = Job(job_id)
+            job.status = status
+            job.error = str(payload.get("error") or "")
+            content = payload.get("content")
+            job.content = content.encode("utf-8") if isinstance(content, str) else b""
+            if status == "pending":
+                # A worker cannot be resumed after a proxy restart. Keep the id
+                # visible so the device can report the failure and resubmit.
+                job.status = "error"
+                job.error = "proxy restarted before the task finished; resubmit"
+            self._jobs[job_id] = job
+            self._persist_locked(job)
+
+    def _drop_locked(self, job_id: str) -> None:
+        job = self._jobs.pop(job_id, None)
+        if job:
+            job.cancelled.set()
+            job.permission_event.set()
+        self._remove_file_locked(job_id)
 
     def _cleanup_locked(self) -> None:
         now = time.monotonic()
         expired = [k for k, j in self._jobs.items() if now - j.accessed > self._ttl]
         for key in expired:
-            del self._jobs[key]
+            self._drop_locked(key)
         if len(self._jobs) < self._max_jobs:
             return
         # Drop the least recently used job that is already finished first; a
-        # pending job can still be evicted, its worker then stores into nothing.
+        # pending job can still be evicted, its worker then stops.
         finished = sorted((k for k, j in self._jobs.items() if j.status != "pending"),
                           key=lambda k: self._jobs[k].accessed)
         for key in finished:
             if len(self._jobs) < self._max_jobs:
                 break
-            del self._jobs[key]
+            self._drop_locked(key)
         while len(self._jobs) >= self._max_jobs:
             oldest = min(self._jobs, key=lambda k: self._jobs[k].accessed)
-            del self._jobs[oldest]
+            self._drop_locked(oldest)
 
     def create(self) -> str:
         with self._lock:
             self._cleanup_locked()
             job_id = secrets.token_urlsafe(18)
-            self._jobs[job_id] = Job(job_id)
+            job = Job(job_id)
+            self._jobs[job_id] = job
+            self._persist_locked(job)
             return job_id
 
     def set_ready(self, job_id: str, content: bytes) -> None:
@@ -130,7 +267,13 @@ class JobStore:
             job.content = content
             job.status = "ready"
             job.error = ""
+            job.permission_id = ""
+            job.permission_action = ""
+            job.permission_resource = ""
+            job.permission_decision = ""
+            job.permission_event.set()
             job.accessed = time.monotonic()
+            self._persist_locked(job)
 
     def set_error(self, job_id: str, message: str) -> None:
         with self._lock:
@@ -139,7 +282,66 @@ class JobStore:
                 return
             job.status = "error"
             job.error = message[:512]
+            job.permission_id = ""
+            job.permission_action = ""
+            job.permission_resource = ""
+            job.permission_decision = ""
+            job.permission_event.set()
             job.accessed = time.monotonic()
+            self._persist_locked(job)
+
+    def set_permission(self, job_id: str, request_id: str, action: str, resource: str) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                return
+            job.permission_id = request_id
+            job.permission_action = action[:64]
+            job.permission_resource = resource[:512]
+            job.permission_decision = ""
+            job.permission_event.clear()
+            job.accessed = time.monotonic()
+
+    def clear_permission(self, job_id: str) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job:
+                return
+            job.permission_id = ""
+            job.permission_action = ""
+            job.permission_resource = ""
+            job.permission_decision = ""
+            job.permission_event.set()
+
+    def wait_permission(self, job_id: str, timeout: float) -> str:
+        with self._lock:
+            job = self._jobs.get(job_id)
+        if not job:
+            return "cancel"
+        job.permission_event.wait(max(1.0, timeout))
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job or job.cancelled.is_set():
+                return "cancel"
+            decision = job.permission_decision
+            job.permission_decision = ""
+            return decision or "reject"
+
+    def reply_permission(self, job_id: str, request_id: str, decision: str) -> bool:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job or not job.permission_id or job.permission_id != request_id:
+                return False
+            if decision not in ("once", "always", "reject"):
+                return False
+            job.permission_decision = decision
+            job.permission_event.set()
+            return True
+
+    def is_cancelled(self, job_id: str) -> bool:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return job is None or job.cancelled.is_set()
 
     def status(self, job_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -147,11 +349,18 @@ class JobStore:
             if not job:
                 return None
             job.accessed = time.monotonic()
-            return {
+            payload: dict[str, Any] = {
                 "status": job.status,
                 "bytes": len(job.content),
                 "message": job.error,
             }
+            if job.permission_id:
+                payload["permission"] = {
+                    "id": job.permission_id,
+                    "action": job.permission_action,
+                    "resource": job.permission_resource,
+                }
+            return payload
 
     def chunk(self, job_id: str, offset: int, length: int) -> tuple[int, bytes] | None:
         with self._lock:
@@ -170,7 +379,7 @@ class JobStore:
 
     def delete(self, job_id: str) -> None:
         with self._lock:
-            self._jobs.pop(job_id, None)
+            self._drop_locked(job_id)
 
     def cleanup(self) -> None:
         with self._lock:
@@ -211,15 +420,124 @@ def extract_content(doc: Any) -> str:
 class App:
     def __init__(self, config: Config) -> None:
         self.config = config
-        self.store = JobStore(config.job_ttl, config.max_jobs)
+        self.store = JobStore(config.job_ttl, config.max_jobs, config.job_store)
+        self.opencode: opencode_backend.OpenCodeClient | None = None
+        if config.backend == "opencode":
+            if config.opencode_directory:
+                try:
+                    os.makedirs(config.opencode_directory, exist_ok=True)
+                except OSError as exc:
+                    print(f"[proxy] could not create OPENCODE_DIRECTORY: {exc}", flush=True)
+            self.opencode = opencode_backend.OpenCodeClient(
+                config.opencode_url,
+                config.opencode_password,
+                config.opencode_username,
+                timeout=min(30, max(5, config.opencode_timeout)),
+            )
 
-    def start(self, messages: list[dict[str, str]], model: str, max_tokens: int | None = None) -> str:
+    def start(
+        self,
+        messages: list[dict[str, str]],
+        model: str,
+        max_tokens: int | None = None,
+        auto_accept: bool | None = None,
+        allow_permission: bool = False,
+    ) -> str:
         job_id = self.store.create()
-        thread = threading.Thread(target=self._run, args=(job_id, messages, model, max_tokens), daemon=True)
+        target = self._run_opencode if self.config.backend == "opencode" else self._run_openai
+        thread = threading.Thread(
+            target=target, args=(job_id, messages, model, max_tokens, auto_accept, allow_permission), daemon=True
+        )
         thread.start()
         return job_id
 
-    def _run(self, job_id: str, messages: list[dict[str, str]], model: str, max_tokens: int | None) -> None:
+    @staticmethod
+    def _prompt_from_messages(messages: list[dict[str, str]]) -> str:
+        parts: list[str] = []
+        for message in messages:
+            role = message.get("role")
+            content = message.get("content", "")
+            if not isinstance(content, str) or not content:
+                continue
+            if role == "system":
+                parts.append(f"Instructions: {content}")
+            elif role == "user":
+                parts.append(f"User: {content}")
+            else:
+                parts.append(f"Assistant: {content}")
+        parts.append(
+            "Respond to the last User message. Use web search or short code execution when it helps. "
+            "Answer in the user's language, in plain text, concisely."
+        )
+        return "\n\n".join(parts)
+
+    def _run_opencode(
+        self,
+        job_id: str,
+        messages: list[dict[str, str]],
+        model: str,
+        max_tokens: int | None,
+        auto_accept: bool | None,
+        allow_permission: bool,
+    ) -> None:
+        del max_tokens
+        cfg = self.config
+        client = self.opencode
+        if client is None:
+            self.store.set_error(job_id, "OpenCode backend is not configured")
+            return
+        prompt = self._prompt_from_messages(messages)
+        auto = cfg.auto_accept if auto_accept is None else bool(auto_accept)
+
+        def on_permission(request: dict[str, Any]) -> str:
+            if not allow_permission:
+                raise opencode_backend.OpenCodeError(
+                    "tool approval required; use a new task or enable Auto-accept"
+                )
+            request_id = str(request.get("id") or "")
+            action = str(request.get("action") or "")
+            resources = request.get("resources")
+            resource = "; ".join(str(item) for item in resources) if isinstance(resources, list) else ""
+            self.store.set_permission(job_id, request_id, action, resource)
+            decision = self.store.wait_permission(job_id, cfg.opencode_permission_timeout)
+            self.store.clear_permission(job_id)
+            return decision if decision in ("once", "always", "reject") else "reject"
+
+        try:
+            text = opencode_backend.run_session(
+                client,
+                prompt=prompt,
+                model=model,
+                agent=cfg.opencode_agent,
+                directory=cfg.opencode_directory,
+                auto_accept=auto,
+                timeout=cfg.opencode_timeout,
+                should_stop=lambda: self.store.is_cancelled(job_id),
+                on_permission=on_permission,
+            )
+            if self.store.is_cancelled(job_id):
+                return
+            text = text.replace("\r\n", "\n").replace("\r", "\n")
+            if not text.strip():
+                raise opencode_backend.OpenCodeError("OpenCode returned an empty answer")
+            encoded = text.encode("utf-8")
+            self.store.set_ready(job_id, truncate_utf8(encoded, cfg.max_answer_bytes))
+        except Exception as exc:  # noqa: BLE001 - the job must receive a readable failure
+            if not self.store.is_cancelled(job_id):
+                message = str(exc) or exc.__class__.__name__
+                print(f"[proxy] OpenCode job error: {message}", flush=True)
+                self.store.set_error(job_id, message)
+
+    def _run_openai(
+        self,
+        job_id: str,
+        messages: list[dict[str, str]],
+        model: str,
+        max_tokens: int | None,
+        auto_accept: bool | None,
+        allow_permission: bool,
+    ) -> None:
+        del auto_accept, allow_permission
         cfg = self.config
         payload: dict[str, Any] = {
             "model": model or cfg.model,
@@ -265,6 +583,18 @@ class App:
             self.store.set_error(job_id, message)
         except Exception as exc:  # noqa: BLE001 - the job must receive a readable failure
             self.store.set_error(job_id, str(exc) or exc.__class__.__name__)
+
+    def models(self) -> list[dict[str, str]]:
+        if self.config.backend == "opencode" and self.opencode is not None:
+            return [
+                {"id": model.id, "name": model.name, "provider": model.provider}
+                for model in self.opencode.models(
+                    self.config.opencode_models_limit, self.config.opencode_directory
+                )
+            ]
+        if self.config.model:
+            return [{"id": self.config.model, "name": self.config.model, "provider": ""}]
+        return []
 
 
 class ProxyServer(ThreadingHTTPServer):
@@ -340,13 +670,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
     def _job_path(self) -> tuple[str, str] | None:
         parts = [p for p in urlparse(self.path).path.split("/") if p]
-        # /v1/jobs/<id> or /v1/jobs/<id>/chunk
+        # /v1/jobs/<id>, /v1/jobs/<id>/chunk or /v1/jobs/<id>/permission
         if len(parts) < 3 or parts[0] != "v1" or parts[1] != "jobs":
             return None
         if len(parts) == 3:
             return parts[2], ""
-        if len(parts) == 4 and parts[3] == "chunk":
-            return parts[2], "chunk"
+        if len(parts) == 4 and parts[3] in ("chunk", "permission"):
+            return parts[2], parts[3]
         return None
 
     def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
@@ -355,6 +685,12 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True})
             return
         if not self._require_auth():
+            return
+        if parsed.path == "/v1/models":
+            try:
+                self._send_json(200, {"models": self.app.models()})
+            except Exception as exc:  # noqa: BLE001 - report the backend failure
+                self._send_json(502, {"error": {"message": str(exc) or exc.__class__.__name__}})
             return
         route = self._job_path()
         if route is None:
@@ -367,6 +703,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": {"message": "no such job"}})
                 return
             self._send_json(200, status)
+            return
+        if suffix != "chunk":
+            self._send_json(404, {"error": {"message": "not found"}})
             return
 
         try:
@@ -389,7 +728,56 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self._send_json(409, {"error": {"message": "job is not ready"}})
 
     def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
-        if urlparse(self.path).path != "/v1/ask":
+        path = urlparse(self.path).path
+        if path == "/v1/ask":
+            if not self._require_auth():
+                return
+            raw = self._read_body()
+            if raw is None:
+                return
+            try:
+                doc = json.loads(raw)
+            except json.JSONDecodeError:
+                self._send_json(400, {"error": {"message": "invalid JSON"}})
+                return
+            messages = doc.get("messages") if isinstance(doc, dict) else None
+            if not isinstance(messages, list) or not messages:
+                self._send_json(400, {"error": {"message": "messages must be a non-empty array"}})
+                return
+            for message in messages:
+                if not isinstance(message, dict):
+                    self._send_json(400, {"error": {"message": "bad message"}})
+                    return
+                if message.get("role") not in ("system", "user", "assistant"):
+                    self._send_json(400, {"error": {"message": "bad role"}})
+                    return
+                if not isinstance(message.get("content"), str):
+                    self._send_json(400, {"error": {"message": "bad content"}})
+                    return
+            model = doc.get("model") if isinstance(doc.get("model"), str) else ""
+            if self.app.config.backend == "openai" and not (model or self.app.config.model):
+                self._send_json(400, {"error": {"message": "model is required"}})
+                return
+            max_tokens = doc.get("max_tokens")
+            if max_tokens is not None and (
+                isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= 8192
+            ):
+                self._send_json(400, {"error": {"message": "bad max_tokens"}})
+                return
+            auto_accept = doc.get("auto_accept")
+            if auto_accept is not None and not isinstance(auto_accept, bool):
+                self._send_json(400, {"error": {"message": "bad auto_accept"}})
+                return
+            allow_permission = doc.get("task", False)
+            if not isinstance(allow_permission, bool):
+                self._send_json(400, {"error": {"message": "bad task"}})
+                return
+            job_id = self.app.start(messages, model, max_tokens, auto_accept, allow_permission)
+            self._send_json(202, {"job": job_id})
+            return
+
+        route = self._job_path()
+        if route is None or route[1] != "permission":
             self._send_json(404, {"error": {"message": "not found"}})
             return
         if not self._require_auth():
@@ -402,32 +790,17 @@ class ProxyHandler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             self._send_json(400, {"error": {"message": "invalid JSON"}})
             return
-        messages = doc.get("messages") if isinstance(doc, dict) else None
-        if not isinstance(messages, list) or not messages:
-            self._send_json(400, {"error": {"message": "messages must be a non-empty array"}})
+        request_id = doc.get("requestId", doc.get("request_id")) if isinstance(doc, dict) else None
+        decision = doc.get("decision") if isinstance(doc, dict) else None
+        if not isinstance(request_id, str) or not request_id or decision not in ("once", "always", "reject"):
+            self._send_json(400, {"error": {"message": "requestId and decision are required"}})
             return
-        for message in messages:
-            if not isinstance(message, dict):
-                self._send_json(400, {"error": {"message": "bad message"}})
-                return
-            if message.get("role") not in ("system", "user", "assistant"):
-                self._send_json(400, {"error": {"message": "bad role"}})
-                return
-            if not isinstance(message.get("content"), str):
-                self._send_json(400, {"error": {"message": "bad content"}})
-                return
-        model = doc.get("model") if isinstance(doc.get("model"), str) else ""
-        if not (model or self.app.config.model):
-            self._send_json(400, {"error": {"message": "model is required"}})
+        if not self.app.store.reply_permission(route[0], request_id, decision):
+            self._send_json(409, {"error": {"message": "no such pending permission"}})
             return
-        max_tokens = doc.get("max_tokens")
-        if max_tokens is not None and (
-            isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= 8192
-        ):
-            self._send_json(400, {"error": {"message": "bad max_tokens"}})
-            return
-        job_id = self.app.start(messages, model, max_tokens)
-        self._send_json(202, {"job": job_id})
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_DELETE(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
         if not self._require_auth():
@@ -443,8 +816,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
 
 def create_server(config: Config) -> ProxyServer:
-    if not config.upstream_url:
-        raise ValueError("AI_UPSTREAM_URL is required")
+    if config.backend == "openai" and not config.upstream_url:
+        raise ValueError("AI_UPSTREAM_URL is required for the OpenAI backend")
     app = App(config)
     server = ProxyServer((config.bind, config.port), app)
 
@@ -461,7 +834,10 @@ def main() -> int:
     config = Config.from_env()
     server = create_server(config)
     host, port = server.server_address
-    print(f"[proxy] listening on {host}:{port}; upstream={config.upstream_url}", flush=True)
+    if config.backend == "opencode":
+        print(f"[proxy] listening on {host}:{port}; backend=opencode url={config.opencode_url}", flush=True)
+    else:
+        print(f"[proxy] listening on {host}:{port}; upstream={config.upstream_url}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
