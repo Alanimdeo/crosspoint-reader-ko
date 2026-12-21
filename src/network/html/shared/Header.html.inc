@@ -14,6 +14,7 @@
     <nav class="nav-links desktop-nav">
       <a href="/">Home</a>
       <a href="/files">File Manager</a>
+      <a href="/notes">Notes</a>
       <a href="/settings">Settings</a>
       <a href="/plugins">Plugins</a>
     </nav>
@@ -29,6 +30,7 @@
     <nav class="nav-links mobile-links">
       <a href="/">Home</a>
       <a href="/files">File Manager</a>
+      <a href="/notes">Notes</a>
       <a href="/settings">Settings</a>
       <a href="/plugins">Plugins</a>
     </nav>

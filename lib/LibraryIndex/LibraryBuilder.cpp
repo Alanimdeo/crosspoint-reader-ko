@@ -1058,8 +1058,7 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
 const char* libraryIndexPath() { return INDEX_PATH; }
 
 bool isLibraryBookFile(const std::string_view path) {
-  // The fork owns /ai/ for AI transcripts; they are readable TXT files but not books.
-  if (path.rfind("/ai/", 0) == 0) return false;
+  if (FsHelpers::isAppTextFile(path)) return false;
   // Match the walk's exclusions in every path component. A lone "." names the folder itself.
   size_t start = 0;
   while (start < path.size()) {

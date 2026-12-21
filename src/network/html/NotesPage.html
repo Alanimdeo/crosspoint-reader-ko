@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Notes - CrossPoint Reader</title>
+  <style>
+    .notes-layout {
+      display: grid;
+      grid-template-columns: minmax(180px, 260px) minmax(0, 1fr);
+      gap: 24px;
+      align-items: start;
+    }
+    .notes-layout .card {
+      margin: 0;
+      padding: 20px;
+    }
+    #note-list {
+      list-style: none;
+      margin: 12px 0 0;
+      padding: 0;
+      max-height: 60vh;
+      overflow-y: auto;
+    }
+    #note-list button {
+      width: 100%;
+      padding: 10px 12px;
+      border: 0;
+      border-radius: 6px;
+      background: none;
+      color: var(--font-color);
+      font-size: 14px;
+      text-align: left;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    #note-list button:hover,
+    #note-list button[aria-current="true"] {
+      background: var(--accent-color-10);
+    }
+    #note-list button[aria-current="true"] {
+      color: var(--accent-color);
+      font-weight: 600;
+    }
+    #note-text {
+      box-sizing: border-box;
+      width: 100%;
+      min-height: 50vh;
+      padding: 12px;
+      border: 1px solid var(--control-border);
+      border-radius: 8px;
+      background: var(--card-bg);
+      color: var(--font-color);
+      font-size: 16px;
+      line-height: 1.6;
+      resize: vertical;
+    }
+    .note-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      margin-top: 12px;
+    }
+    #note-status {
+      flex: 1;
+      color: var(--muted-color);
+    }
+    #note-status.error {
+      color: var(--danger-color);
+    }
+    @media (max-width: 700px) {
+      .notes-layout {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      #note-list {
+        max-height: 30vh;
+      }
+    }
+  </style>
+  <link rel="stylesheet" href="/assets/web.css" />
+  <link rel="icon" type="image/svg+xml" href="/assets/crosspoint-icon.svg" />
+</head>
+<body class="web-ui">
+  <!--#include file="shared/Header.html.inc" -->
+<main class="page-content">
+  <div class="notes-layout">
+    <section class="card">
+      <button class="btn btn-primary" id="note-new" type="button">New note</button>
+      <ul id="note-list"></ul>
+    </section>
+    <section class="card">
+      <textarea id="note-text" aria-label="Note text" placeholder="Write a note. The first line is its title."></textarea>
+      <div class="note-bar">
+        <span id="note-status" role="status"></span>
+        <button class="btn btn-danger" id="note-delete" type="button" hidden>Delete</button>
+        <button class="save-btn" id="note-save" type="button" disabled>Save</button>
+      </div>
+    </section>
+  </div>
+</main>
+<!--#include file="shared/Footer.html.inc" -->
+
+<script>
+  const noteList = document.getElementById('note-list');
+  const noteText = document.getElementById('note-text');
+  const noteStatus = document.getElementById('note-status');
+  const noteSave = document.getElementById('note-save');
+  const noteDelete = document.getElementById('note-delete');
+  const encoder = new TextEncoder();
+
+  let maxBytes = 8192;
+  let current = { name: '', revision: '', saved: '' };
+  let busy = false;
+
+  const isDirty = () => noteText.value !== current.saved;
+
+  function updateStatus() {
+    const bytes = encoder.encode(noteText.value).length;
+    const tooLong = bytes > maxBytes;
+    noteStatus.className = tooLong ? 'error' : '';
+    noteStatus.textContent = bytes.toLocaleString() + ' / ' + maxBytes.toLocaleString() + ' bytes' +
+      (tooLong ? ' - too long to save' : isDirty() ? ' - not saved' : '');
+    noteSave.disabled = busy || tooLong || !isDirty();
+    noteDelete.hidden = !current.name;
+    noteDelete.disabled = busy;
+    noteText.readOnly = busy;
+  }
+
+  function showNote(name, revision, text) {
+    current = { name: name, revision: revision, saved: text };
+    noteText.value = text;
+    // A textarea normalizes line ends, so compare with what it really holds.
+    current.saved = noteText.value;
+    noteList.querySelectorAll('button').forEach((button) => {
+      button.setAttribute('aria-current', String(button.dataset.name === name));
+    });
+    updateStatus();
+  }
+
+  // Runs one request at a time: the device serves a single client.
+  async function run(action) {
+    if (busy) return;
+    busy = true;
+    updateStatus();
+    try {
+      await action();
+    } catch (error) {
+      showWebToast(error.message || 'The device did not answer', true);
+    } finally {
+      busy = false;
+      updateStatus();
+    }
+  }
+
+  async function request(url, options) {
+    const response = await fetch(url, options);
+    if (!response.ok) {
+      const error = new Error((await response.text()) || 'Request failed: ' + response.status);
+      error.status = response.status;
+      throw error;
+    }
+    return response;
+  }
+
+  async function loadList() {
+    const data = await (await request('/api/notes')).json();
+    maxBytes = data.maxBytes;
+    noteList.replaceChildren(...data.notes.map((note) => {
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.name = note.name;
+      button.textContent = note.title || '(Blank note)';
+      button.title = note.name;
+      button.setAttribute('aria-current', String(note.name === current.name));
+      button.addEventListener('click', () => openNote(note.name));
+      item.append(button);
+      return item;
+    }));
+  }
+
+  async function mayLeave() {
+    return !isDirty() || showWebConfirm('Discard the changes that are not saved?');
+  }
+
+  async function openNote(name) {
+    if (busy || !(await mayLeave())) return;
+    await run(async () => {
+      const response = await request('/api/notes/content?name=' + encodeURIComponent(name));
+      showNote(name, response.headers.get('X-Note-Revision'), await response.text());
+    });
+  }
+
+  async function postNote(name, revision, text) {
+    const query = new URLSearchParams({ name: name, revision: revision });
+    const response = await request('/api/notes?' + query, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      body: text,
+    });
+    return response.json();
+  }
+
+  async function saveNote() {
+    if (noteSave.disabled) return;
+    await run(async () => {
+      const text = noteText.value;
+      let saved;
+      try {
+        saved = await postNote(current.name, current.revision, text);
+      } catch (error) {
+        // Changed (409) or deleted (404) since it was opened: never overwrite, offer a copy.
+        if (error.status !== 409 && !(error.status === 404 && current.name)) throw error;
+        const reason = error.status === 409 ? 'This note was changed somewhere else.' : 'This note was deleted.';
+        if (!(await showWebConfirm(reason + ' Save your text as a new note?'))) return;
+        saved = await postNote('', '', text);
+      }
+      current = { name: saved.name, revision: saved.revision, saved: text };
+      showWebToast('Saved');
+      await loadList();
+    });
+  }
+
+  document.getElementById('note-new').addEventListener('click', async () => {
+    if (busy || !(await mayLeave())) return;
+    showNote('', '', '');
+    noteText.focus();
+  });
+  noteDelete.addEventListener('click', async () => {
+    if (busy || !(await showWebConfirm('Delete this note?'))) return;
+    await run(async () => {
+      await request('/api/notes/delete?name=' + encodeURIComponent(current.name), { method: 'POST' });
+      showNote('', '', '');
+      await loadList();
+    });
+  });
+  noteSave.addEventListener('click', saveNote);
+  noteText.addEventListener('input', updateStatus);
+  document.addEventListener('keydown', (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      saveNote();
+    }
+  });
+  window.addEventListener('beforeunload', (event) => {
+    if (isDirty()) event.preventDefault();
+  });
+
+  run(loadList);
+</script>
+</body>
+</html>

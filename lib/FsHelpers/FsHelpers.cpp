@@ -1,6 +1,7 @@
 #include "FsHelpers.h"
 
 #include <Utf8.h>
+#include <strings.h>
 
 #include <algorithm>
 #include <cctype>
@@ -205,6 +206,14 @@ bool hasMarkdownExtension(std::string_view fileName) { return checkFileExtension
 
 bool hasReflowableBookExtension(std::string_view fileName) {
   return hasEpubExtension(fileName) || hasTxtExtension(fileName) || hasMarkdownExtension(fileName);
+}
+
+bool isAppTextFile(const std::string_view path) {
+  if (path.substr(0, 4) == "/ai/") return true;
+  // A card may already hold a "Notes" folder (FAT ignores case). Only its .txt files are notes.
+  constexpr std::string_view NOTES = "/notes/";
+  if (path.size() <= NOTES.size() || path.find('/', NOTES.size()) != std::string_view::npos) return false;
+  return strncasecmp(path.data(), NOTES.data(), NOTES.size()) == 0 && hasTxtExtension(path);
 }
 
 bool hasLuaExtension(std::string_view fileName) { return checkFileExtension(fileName, ".lua"); }

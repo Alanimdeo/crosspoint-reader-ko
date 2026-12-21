@@ -132,6 +132,17 @@ TEST(NaturalLess, HasStrictWeakOrderingOnRepresentativeNames) {
   }
 }
 
+TEST(AppTextFile, CoversTranscriptsAndNotesOnly) {
+  EXPECT_TRUE(FsHelpers::isAppTextFile("/ai/ai-0001 hello.txt"));
+  EXPECT_TRUE(FsHelpers::isAppTextFile("/notes/note-0001.txt"));
+  EXPECT_TRUE(FsHelpers::isAppTextFile("/Notes/note-0001.TXT"));
+  EXPECT_FALSE(FsHelpers::isAppTextFile("/notes/book.epub"));
+  EXPECT_FALSE(FsHelpers::isAppTextFile("/notes/novels/book.txt"));
+  EXPECT_FALSE(FsHelpers::isAppTextFile("/notes/"));
+  EXPECT_FALSE(FsHelpers::isAppTextFile("/notebook.txt"));
+  EXPECT_FALSE(FsHelpers::isAppTextFile("/Books/notes/a.txt"));
+}
+
 TEST(SortFileList, KeepsDirectoriesFirst) {
   std::vector<std::string> names = {"Book 5.5.epub", "Folder 10/", "Book 5.epub", "Folder 2/"};
   FsHelpers::sortFileList(names);

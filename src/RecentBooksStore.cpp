@@ -1,11 +1,10 @@
 #include "RecentBooksStore.h"
 
+#include <FsHelpers.h>
 #include <HalStorage.h>
 #include <Logging.h>
 
 #include <algorithm>
-
-bool RecentBooksStore::isAiTranscript(const std::string& path) { return path.rfind("/ai/", 0) == 0; }
 
 void RecentBooksStore::toJson(JsonDocument& doc) const {
   JsonArray arr = doc["books"].to<JsonArray>();
@@ -31,7 +30,7 @@ bool RecentBooksStore::fromJson(JsonVariantConst doc) {
     book.title = obj["title"] | "";
     book.author = obj["author"] | "";
     book.coverBmpPath = obj["coverBmpPath"] | "";
-    if (isAiTranscript(book.path)) continue;
+    if (FsHelpers::isAppTextFile(book.path)) continue;
     recentBooks.push_back(book);
   }
 
@@ -41,7 +40,7 @@ bool RecentBooksStore::fromJson(JsonVariantConst doc) {
 
 void RecentBooksStore::addBook(const std::string& path, const std::string& title, const std::string& author,
                                const std::string& coverBmpPath) {
-  if (isAiTranscript(path)) return;
+  if (FsHelpers::isAppTextFile(path)) return;
   // Drop stale entries first so a new add can't evict a valid book in their stead.
   pruneMissing();
 

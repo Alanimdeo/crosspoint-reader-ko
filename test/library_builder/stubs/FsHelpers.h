@@ -9,4 +9,7 @@ inline bool hasEpubExtension(const std::string& path) { return checkFileExtensio
 inline bool hasXtcExtension(std::string_view path) {
   return checkFileExtension(path, ".xtc") || checkFileExtension(path, ".xtch");
 }
+inline bool isAppTextFile(std::string_view path) {
+  return path.starts_with("/ai/") || (path.starts_with("/notes/") && path.ends_with(".txt"));
+}
 }  // namespace FsHelpers

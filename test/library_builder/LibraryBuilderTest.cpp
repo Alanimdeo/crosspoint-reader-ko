@@ -76,6 +76,8 @@ TEST(LibraryBookFileTest, RejectsSystemFoldersWithoutHidingOrdinaryTextBooks) {
   EXPECT_FALSE(isLibraryBookFile("/System Volume Information/notes.txt"));
   EXPECT_FALSE(isLibraryBookFile("/ai/ai-0001 first question.txt"));
   EXPECT_FALSE(isLibraryBookFile("/ai/archived chat.txt"));
+  EXPECT_FALSE(isLibraryBookFile("/notes/note-0001.txt"));
+  EXPECT_TRUE(isLibraryBookFile("/Notes/book.epub"));
   EXPECT_TRUE(isLibraryBookFile("/fontPos.txt"));
   EXPECT_TRUE(isLibraryBookFile("/language.txt"));
   EXPECT_TRUE(isLibraryBookFile("/XTCacheArchive/book.txt"));

@@ -36,14 +36,19 @@
 
 #include "ClippingStore.h"
 #include "CrossPointSettings.h"
+#include "HttpDownloader.h"
 #include "OpdsServerStore.h"
 #include "ProtectedPaths.h"
 #include "SettingsList.h"
 #include "WebDAVHandler.h"
 #include "WifiCredentialStore.h"
 #include "WifiPowerSaveGuard.h"
+#include "ai/LlmClient.h"
+#include "ai/LlmConfig.h"
+#include "ai/LlmProtocol.h"
 #include "html/FilesPageHtml.generated.h"
 #include "html/HomePageHtml.generated.h"
+#include "html/NotesPageHtml.generated.h"
 #include "html/PluginsPageHtml.generated.h"
 #include "html/RunnerPageHtml.generated.h"
 #include "html/SettingsPageHtml.generated.h"
@@ -53,6 +58,7 @@
 #include "html/js/epub_optimizerJs.generated.h"
 #include "html/js/jszip_minJs.generated.h"
 #include "html/js/plugin_hostJs.generated.h"
+#include "notes/NoteStore.h"
 #include "util/BookCacheUtils.h"
 #include "util/DictionaryRegistry.h"
 #include "util/FirmwareIdentity.h"
@@ -259,6 +265,14 @@ void CrossPointWebServer::begin() {
   server->on("/settings", HTTP_GET, [this] { handleSettingsPage(); });
   server->on("/api/settings", HTTP_GET, [this] { handleGetSettings(); });
   server->on("/api/settings", HTTP_POST, [this] { handlePostSettings(); });
+  server->on("/api/ai/models", HTTP_GET, [this] { handleAiModels(); });
+
+  // Note endpoints
+  server->on("/notes", HTTP_GET, [this] { handleNotesPage(); });
+  server->on("/api/notes", HTTP_GET, [this] { handleNoteList(); });
+  server->on("/api/notes", HTTP_POST, [this] { handleNoteSave(); });
+  server->on("/api/notes/content", HTTP_GET, [this] { handleNoteContent(); });
+  server->on("/api/notes/delete", HTTP_POST, [this] { handleNoteDelete(); });
 
   // OPDS server endpoints
   server->on("/api/opds", HTTP_GET, [this] { handleGetOpdsServers(); });
@@ -1513,6 +1527,59 @@ void CrossPointWebServer::handleGetSettings() const {
   LOG_DBG("WEB", "Served settings API");
 }
 
+void CrossPointWebServer::handleAiModels() const {
+  auto sendError = [this](const int status, const std::string& message) {
+    JsonDocument doc;
+    doc["error"] = message;
+    String body;
+    serializeJson(doc, body);
+    server->send(status, "application/json", body);
+  };
+
+  if (WiFi.status() != WL_CONNECTED) {
+    sendError(503, "Wi-Fi is not connected");
+    return;
+  }
+  LLM_CONFIG.loadFromFile();
+  std::string endpoint = LLM_CONFIG.getEndpoint();
+  if (endpoint.empty()) {
+    const String gateway = WiFi.gatewayIP().toString();
+    if (!ai::buildGatewayEndpoint(gateway.c_str(), endpoint)) {
+      sendError(503, "could not determine the Wi-Fi gateway");
+      return;
+    }
+  }
+  if (!ai::validEndpoint(endpoint)) {
+    sendError(503, "invalid AI backend URL");
+    return;
+  }
+  if (ESP.getFreeHeap() < HttpDownloader::MIN_TLS_FREE_HEAP + 32768 || ESP.getMaxAllocHeap() < 24576) {
+    sendError(503, "low memory for the model list");
+    return;
+  }
+
+  ai::LlmClient client(endpoint, LLM_CONFIG.getApiKey(), LLM_CONFIG.getHeaders());
+  std::vector<ai::ModelInfo> models;
+  std::string error;
+  if (!client.models(models, error)) {
+    LOG_ERR("WEB", "AI model list failed: %s", error.c_str());
+    sendError(502, error.empty() ? "model list unavailable" : error);
+    return;
+  }
+
+  JsonDocument doc;
+  JsonArray list = doc["models"].to<JsonArray>();
+  for (const auto& model : models) {
+    JsonObject item = list.add<JsonObject>();
+    item["id"] = model.id;
+    item["name"] = model.name;
+  }
+  String body;
+  serializeJson(doc, body);
+  server->send(200, "application/json", body);
+  LOG_DBG("WEB", "Served %u AI models", static_cast<unsigned>(models.size()));
+}
+
 void CrossPointWebServer::handlePostSettings() {
   if (!server->hasArg("plain")) {
     server->send(400, "text/plain", "Missing JSON body");
@@ -1590,6 +1657,139 @@ void CrossPointWebServer::handlePostSettings() {
 
   LOG_DBG("WEB", "Applied %d setting(s)", applied);
   server->send(200, "text/plain", String("Applied ") + String(applied) + " setting(s)");
+}
+
+// ---- Notes API ----
+
+namespace {
+
+constexpr char NOTE_REVISION_HEADER[] = "X-Note-Revision";
+
+String revisionText(const std::string_view text) {
+  char revision[9];
+  snprintf(revision, sizeof(revision), "%08lx", static_cast<unsigned long>(notes::revisionOf(text)));
+  return revision;
+}
+
+}  // namespace
+
+void CrossPointWebServer::handleNotesPage() const {
+  sendStaticContent(server.get(), NotesPageHtml, sizeof(NotesPageHtml), NotesPageHtmlETag, "text/html");
+  LOG_DBG("WEB", "Served notes page");
+}
+
+void CrossPointWebServer::handleNoteList() const {
+  // Sent row by row: a document and its text for 100 notes would both be in memory.
+  server->setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server->send(200, "application/json", "");
+  char output[512];  // a 96-byte name and a 60-byte title, even fully escaped
+  snprintf(output, sizeof(output), "{\"maxBytes\":%u,\"notes\":[", static_cast<unsigned>(notes::MAX_BYTES));
+  server->sendContent(output);
+
+  JsonDocument doc;
+  bool first = true;
+  for (const auto& entry : notes::list()) {
+    doc.clear();
+    doc["name"] = entry.name;
+    doc["title"] = entry.title;
+    if (serializeJson(doc, output, sizeof(output)) >= sizeof(output)) continue;
+    if (!first) server->sendContent(",");
+    first = false;
+    server->sendContent(output);
+    yield();
+    resetTaskWatchdogIfSubscribed();  // each sendContent() is a blocking network write
+  }
+  server->sendContent("]}");
+  server->sendContent("");
+}
+
+// The body is the note itself, not JSON, so only one copy of the text is in memory.
+void CrossPointWebServer::handleNoteContent() const {
+  std::string text;
+  const std::string name = server->arg("name").c_str();
+  switch (name.empty() ? notes::LoadResult::Missing : notes::load(name, text)) {
+    case notes::LoadResult::Ok:
+      server->sendHeader(NOTE_REVISION_HEADER, revisionText(text));
+      server->sendHeader("Cache-Control", "no-store");
+      server->send_P(200, "text/plain; charset=utf-8", text.c_str(), text.size());
+      return;
+    case notes::LoadResult::Missing:
+      server->send(404, "text/plain", "Note not found");
+      return;
+    case notes::LoadResult::TooLarge:
+      server->send(413, "text/plain", "This note is over 8 KB. Download it in the File Manager.");
+      return;
+    case notes::LoadResult::NotText:
+      server->send(415, "text/plain", "This file is not UTF-8 text");
+      return;
+    case notes::LoadResult::NoMemory:
+      server->send(503, "text/plain", "Not enough memory");
+      return;
+  }
+}
+
+// POST /api/notes?name=&revision= with the text as the body. Without `name` a new note is created.
+// `revision` is the one the text was loaded with; a mismatch means someone else saved in between.
+void CrossPointWebServer::handleNoteSave() const {
+  std::string name = server->arg("name").c_str();
+  const String& body = server->arg("plain");  // absent for an empty body
+  const std::string_view text(body.c_str(), body.length());
+  const auto expected = static_cast<size_t>(server->clientContentLength());
+  if (expected > notes::MAX_BYTES) {
+    server->send(413, "text/plain", "The note is too long");
+    return;
+  }
+  // The server copies the body into a String, which is empty when memory is short and
+  // ends at a NUL. Saving that would erase the note.
+  if (text.size() != expected) {
+    server->send(400, "text/plain", "The note text could not be read");
+    return;
+  }
+  if (!notes::isEditableText(text)) {
+    server->send(400, "text/plain", "The note must be UTF-8 text");
+    return;
+  }
+
+  if (!name.empty() && !notes::isNoteName(name)) {
+    server->send(400, "text/plain", "Invalid note name");
+    return;
+  }
+  std::string note;  // the stored note first, then the new text
+  const auto result = notes::load(name, note);
+  if (result == notes::LoadResult::NoMemory) {
+    server->send(503, "text/plain", "Not enough memory");
+    return;
+  }
+  if (result == notes::LoadResult::Missing) {
+    server->send(404, "text/plain", "Note not found");
+    return;
+  }
+  if (name.empty()) {
+    name = notes::newName();
+  } else if (result != notes::LoadResult::Ok || revisionText(note) != server->arg("revision")) {
+    server->send(409, "text/plain", "The note was changed somewhere else");
+    return;
+  }
+  // Normalize as load() does, so the returned revision matches the next read.
+  note.assign(text);
+  notes::normalizeText(note);
+  if (!notes::save(name, note)) {
+    server->send(500, "text/plain", "Could not write the note to the SD card");
+    return;
+  }
+  JsonDocument doc;
+  doc["name"] = name;
+  doc["title"] = notes::titleOf(note, notes::MAX_TITLE_BYTES);
+  doc["revision"] = revisionText(note);
+  sendJson(doc);
+}
+
+void CrossPointWebServer::handleNoteDelete() const {
+  if (!notes::remove(server->arg("name").c_str())) {
+    server->send(404, "text/plain", "Note not found");
+    return;
+  }
+  server->send(200, "text/plain", "OK");
 }
 
 // ---- OPDS Server API ----

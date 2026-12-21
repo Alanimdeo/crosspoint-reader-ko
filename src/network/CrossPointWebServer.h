@@ -120,6 +120,14 @@ class CrossPointWebServer {
   void handleSettingsPage() const;
   void handleGetSettings() const;
   void handlePostSettings();
+  void handleAiModels() const;
+
+  // Note handlers (/notes page and /api/notes)
+  void handleNotesPage() const;
+  void handleNoteList() const;
+  void handleNoteContent() const;
+  void handleNoteSave() const;
+  void handleNoteDelete() const;
 
   // OPDS server handlers
   void handleGetOpdsServers() const;

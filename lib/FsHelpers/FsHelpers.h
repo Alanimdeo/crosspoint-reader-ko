@@ -71,6 +71,10 @@ bool hasMarkdownExtension(std::string_view fileName);
 
 bool hasReflowableBookExtension(std::string_view fileName);
 
+// True for text files the firmware writes itself: AI transcripts under /ai/ and notes directly in
+// /notes/. The reader can open them, but they are not books, so recents and the library skip them.
+bool isAppTextFile(std::string_view path);
+
 // Check for .lua extension (case-insensitive)
 bool hasLuaExtension(std::string_view fileName);
 
