@@ -17,6 +17,7 @@ the IP address shown on the device screen.
 |--------|------|---------|
 | `GET` | `/` | Home/status page |
 | `GET` | `/files` | File manager page |
+| `GET` | `/notes` | Notes editor page (fork-only) |
 | `GET` | `/settings` | Web settings page |
 | `GET` | `/fonts` | SD-card font manager page |
 | `GET` | `/plugins` | Plugins page (web settings of SD-card plugins) |
@@ -282,6 +283,69 @@ Successful response:
 ```text
 Applied 2 setting(s)
 ```
+
+### `GET /api/ai/models`
+
+Fetches the AI backend's model list for the web settings model dropdown. The
+device forwards to the configured proxy's `GET /v1/models` using the stored
+backend token; the browser never sees the token.
+
+```bash
+curl http://crosspoint.local/api/ai/models
+```
+
+Response:
+
+```json
+{"models":[{"id":"opencode-go/deepseek-v4.1-flash","name":"DeepSeek V4.1 Flash"}]}
+```
+
+The handler returns `503` when Wi-Fi is disconnected, the backend URL/gateway is
+invalid, or heap is too low for the TLS request. It returns `502` when the proxy
+or OpenCode cannot provide the list. The settings page keeps the stored text
+value when the request fails.
+
+## Notes API
+
+Fork-only. Notes are the `.txt` files directly in `/notes`. A name has no path
+separator, does not start with a dot, and is at most 96 bytes long.
+
+### `GET /api/notes`
+
+Lists up to 100 notes, highest name first. A title is the first line that is not
+blank, up to 60 bytes.
+
+```json
+{"maxBytes":8192,"notes":[{"name":"note-0002.txt","title":"Shopping list"}]}
+```
+
+### `GET /api/notes/content?name=<name>`
+
+Returns the text as `text/plain; charset=utf-8` with LF line ends. The
+`X-Note-Revision` header identifies this version of the text.
+
+Errors: `404` no such note, `413` over 8 KB, `415` not UTF-8 text, `503` low
+memory.
+
+### `POST /api/notes?name=<name>&revision=<revision>`
+
+Saves the request body as the note. Send `Content-Type: text/plain`. `revision` is
+the one returned with the text that was edited. Without `name`, the request creates
+a new note and needs no `revision`.
+
+```sh
+curl -X POST -H 'Content-Type: text/plain' --data-binary @note.txt \
+  'http://crosspoint.local/api/notes'
+# -> {"name":"note-0003.txt","title":"Shopping list","revision":"38d0cc99"}
+```
+
+Errors: `400` bad name, incomplete body, or not UTF-8 text, `404` no such note,
+`409` the stored note has another revision, `413` over 8 KB, `500` SD-card write
+failed, `503` low memory.
+
+### `POST /api/notes/delete?name=<name>`
+
+Deletes the note. Returns `404` when it does not exist.
 
 ## Font Management API
 

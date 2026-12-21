@@ -27,6 +27,13 @@ Use the same `<version>` passed to `CROSSPOINT_VERSION`, for example
 `2.0.0-ko.1-dev.2` → `dist/firmware_2.0.0-ko.1-dev.2.bin`. Overwrite an
 existing file for the same version.
 
+A dev build (`default`, `sticky`) must never write the base-only name
+`dist/firmware_<base>.bin`. Its version must contain `-dev.<n>` (or the
+generated `-dev-<branch>-<sha>` suffix). Release-named artifacts are reserved
+for a clean release build on `release/korean`: while developing, keep a
+`gh_release` image in `.pio/build/<env>/` for size checks and do not copy it
+into `dist/`.
+
 Keep `.pio/build/<env>/firmware.bin` in place: upload and verification targets
 expect that path. Do not add build-script steps for this copy; it is a
 post-build action only.

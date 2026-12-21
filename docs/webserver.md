@@ -79,7 +79,7 @@ OPDS server.
 
 ## Web Interface
 
-The browser UI has five primary pages.
+The browser UI has six primary pages.
 
 ### Home
 
@@ -105,6 +105,12 @@ Uploads do not replace a file that has the same name: the upload fails with
 replaced, moved, renamed, or deleted through the web server, the matching book
 cache is cleared so stale metadata is not reused.
 
+### Notes
+
+Fork-only. The Notes page lists the notes in `/notes` and can create, edit, and
+delete them. It never overwrites a note that changed after the page loaded it. See
+[Notes](notes.md).
+
 ### Settings
 
 The Settings page exposes many firmware settings in the browser. It also has
@@ -112,7 +118,7 @@ cards for:
 
 - Saved Wi-Fi networks
 - OPDS servers
-- Fork-only **AI** card (Backend URL, optional model, token, and extra headers)
+- Fork-only **AI** card (Backend URL, model dropdown, auto-accept, token, and extra headers; the dropdown is fetched from the proxy's model list)
 
 Passwords are accepted when adding or editing entries, but saved passwords are
 not returned by the API.

@@ -1,6 +1,6 @@
 # LLM branch handoff
 
-Last updated: 2026-12-06
+Last updated: 2026-12-07
 
 - Repository: CrossPoint Reader Korean fork
 - Branch: `llm`
@@ -14,7 +14,7 @@ Last updated: 2026-12-06
 
 The branch adds three related feature areas for the Korean fork:
 
-1. A fork-only **Ask AI** feature with a home-server proxy.
+1. A fork-only **Ask AI** feature with a home-server or hotspot-phone proxy.
 2. A **global Korean 2-beolsik IME** in the normal keyboard layout list.
 3. Small shared changes needed by those features: Home entry, conversation
    history, recent/Library exclusion, TXT progress layout, docs and tests.
@@ -26,8 +26,9 @@ the fork under `src/ai/`, `src/activities/ai/`, and `server/ai-proxy/`.
 
 These were explicitly accepted by the human:
 
-- The device talks to a **home-server proxy**, not directly to a provider.
-- The real provider key and provider headers stay on the server.
+- The device talks to a **proxy**, either a home server or Termux on the
+  hotspot phone, not directly to a provider.
+- The real provider key and provider headers stay on the proxy host.
 - The device stores only a backend token.
 - WireGuard or a trusted LAN is recommended for the device-to-proxy link.
 - Answers are downloaded in **4 KB chunks**, never as one large response string.
@@ -35,7 +36,7 @@ These were explicitly accepted by the human:
   wait, 256 KB answer cap.
 - Korean IME is available on Text and Password fields.
 - Password fields are **English-first**; `한/영` switches to Korean.
-- Ask AI is available from **Home** and Settings > Connectivity.
+- Ask AI is available from **Home > Tools** and Settings > Connectivity.
 - AI transcripts must not appear in **Home recents** or the **Library**.
 - The AI answer is shown in a **chat view** with immediate follow-up input.
 - The conversation picker order is:
@@ -44,7 +45,7 @@ These were explicitly accepted by the human:
   3. Remaining conversations, newest first
 - The device-side extra-header fields are kept for reverse-proxy use.
 
-## 3. Home-server proxy
+## 3. Backend proxy
 
 Location: `server/ai-proxy/`
 
@@ -74,7 +75,9 @@ Important server behavior:
   `x-opencode-session` belongs here, not in the device fields.
 - `AI_PROXY_TOKEN` is the device token. If it is empty, the proxy is open to
   anyone who can reach it.
-- Jobs are in memory only and expire after `AI_JOB_TTL` (default 600 s).
+- Jobs are kept in memory and optionally persisted under `AI_JOB_STORE`;
+  `AI_JOB_TTL` defaults to 3600 s. A job still pending at a proxy restart is
+  marked failed so the device can resubmit.
 - Answers are capped by `AI_MAX_ANSWER_BYTES` (default 256 KB), truncated on a
   UTF-8 boundary.
 - The proxy logs the peer address and HTTP request line only. It does not log
@@ -95,6 +98,8 @@ Files:
 Behavior:
 
 - Chat body = system prompt + bounded context + current question.
+- An empty **Backend URL** builds `http://<DHCP gateway>:8080` after Wi-Fi
+  connects; an explicit URL wins. A hotspot subnet change needs no device edit.
 - Answer chunks stream directly into `/.crosspoint/ai_answer.tmp`.
 - The TLS session is closed before the transcript/SD work.
 - `WifiPowerSaveGuard` surrounds the transfer.
@@ -144,7 +149,7 @@ Conversation picker:
 
 ## 6. Home, recents and Library
 
-- Home has an Ask AI entry before Settings.
+- Home has a Tools entry before Settings; it opens Ask AI and Notes (section 13).
 - Classic Home menu fits six rows by tightening row spacing; DOS has a six-row
   geometry cap; RoundedRaff omits the duplicate Continue row when the optional
   Library slot is present.
@@ -204,28 +209,28 @@ python3 test/test_dos_home_layout.py
 Results:
 
 - Formatting: passed.
-- Host tests: 898/898 passed.
-- Proxy tests: 9/9 passed.
+- Host tests: 901/901 passed.
+- Proxy tests: 17/17 passed.
 - DOS geometry: passed.
-- `default` firmware: 5,440,784 bytes.
-- `gh_release` firmware: 5,389,568 bytes.
+- `default` firmware: 5,459,488 bytes.
+- `gh_release` firmware: 5,407,536 bytes.
 - App partition limit used for verification: 6,946,816 bytes.
 
 Artifacts (ignored by git):
 
-- `dist/firmware_2.0.0-ko.1-dev.21.bin`
-- `dist/firmware_2.0.0-ko.1.bin`
+- `dist/firmware_2.0.0-ko.1-dev.24.bin`
+- The release environment is built for size checks but its image stays in
+  `.pio/build/gh_release/firmware.bin`; a dev tree must not create a
+  release-named `dist/firmware_2.0.0-ko.1.bin`.
 
 Host tests need CMake. If `cmake` is not on `PATH`, add PlatformIO's
 `tool-cmake` directory before running the unit-test target.
 
 ## 10. Reviews and open risks
 
-- Architecture and i18n/docs review were completed and their actionable
-  findings were applied.
-- The correctness and embedded follow-up reviews could not complete because the
-  OpenCode Go weekly usage limit was reached. Re-run those before declaring the
-  branch ready.
+- All four handoff reviews (correctness, architecture, embedded, i18n/docs)
+  completed on this change; their findings were applied, and a post-review
+  one-line retry hardening was main-verified.
 - No hardware, heap, stack, orientation, or timing measurement has been done.
 - Highest-risk hardware checks:
   - Classic/Lyra/DOS/RoundedRaff Home layout and touch rows.
@@ -235,6 +240,11 @@ Host tests need CMake. If `cmake` is not on `PATH`, add PlatformIO's
   - Password fields in a Korean UI starting in English and switching with
     `한/영`.
   - Back/Home cancel during start, poll and chunk download.
+  - Hotspot restart or subnet change with an empty **Backend URL**: the device
+    must resolve the new gateway and reach the proxy without a settings edit.
+  - No-gateway error: one Retry opens the Wi-Fi picker and re-runs DHCP.
+  - Web settings: clear **Backend URL**, save, reload, and confirm it stays
+    empty; then confirm the next question uses the gateway.
   - Low-heap entry with an SD system font.
   - Long 256 KB answer: chat preview, scroll, TXT archive, and no OOM.
   - Transcript archive excluded from recents and Library, including after
@@ -265,3 +275,127 @@ Host tests need CMake. If `cmake` is not on `PATH`, add PlatformIO's
    test correction. The human owns the PR description.
 8. Do not push, open a PR, or change release artifacts without explicit human
    approval.
+
+
+## 12. OpenCode agent update (uncommitted)
+
+This update adds an OpenCode-backed agent mode on top of the previous Ask AI
+work. The previous auto-gateway change and its review results are still in the
+working tree; this section describes the newer work.
+
+### What it adds
+
+- `server/ai-proxy/opencode_backend.py`: stdlib HTTP client for OpenCode v2.
+  It uses Basic auth (`opencode:<service password>`) from
+  `~/.local/state/opencode/service.json`, creates one session per proxy job,
+  prompts the `ereader` agent, polls permissions, and extracts the newest
+  assistant text.
+- `server/ai-proxy/ereader-agent.md`: example global agent with web search,
+  `webfetch`, shell-ask permissions, edit/subagent denial, and `steps: 8`.
+- `GET /v1/models`: model list for the device web settings dropdown.
+- `/v1/jobs/<id>/permission`: approve/reject an OpenCode tool request with
+  `once` or `reject`.
+- Job status includes a `permission` object while the agent waits.
+- `AI_BACKEND=opencode`, `OPENCODE_AGENT`, `OPENCODE_DIRECTORY`,
+  `OPENCODE_TIMEOUT`, `OPENCODE_URL`, `OPENCODE_PASSWORD`,
+  `AI_AUTO_ACCEPT`, `AI_JOB_STORE`; the old OpenAI mode is still available.
+- Persisted jobs (`AI_JOB_STORE`) survive a proxy restart; pending jobs become
+  an error telling the device to resubmit.
+
+### Device behavior
+
+- The web settings **Model** field becomes a dropdown populated by
+  `/api/ai/models` -> proxy `/v1/models`; **Default** leaves the model empty for
+  OpenCode's default.
+- The web settings **Auto-accept tool permissions** toggle is stored in
+  `LlmConfig.autoAccept` and sent as `auto_accept` in `/v1/ask`.
+- Normal Ask AI questions use the same job flow with tools. A normal chat does
+  not block for a permission request: with Auto-accept off it reports that a
+  new task or Auto-accept is needed. Tasks show Confirm=approve / Back=reject in
+  a non-blocking `Permission` state, so auto-sleep and the power button work.
+- **New task** starts an asynchronous job and returns to the picker. The task
+  TXT is empty until the result arrives; `/ai/ai-NNNN.task.json` stores the
+  job, status, and question (beside the transcript, not in the clearable
+  cache). The picker shows Running, Needs
+  approval, Done, or Failed. Opening a task and pressing **Check status** fetches
+  the latest state, downloads the result, appends the turn, and marks it done.
+- The picker order remains New conversation, Continue, New task, then history.
+- Task mode does not use the 180 s initial job wait, but its result download
+  has a separate 180 s cap. `AI_JOB_TTL`, `OPENCODE_TIMEOUT`, and
+  `OPENCODE_PERMISSION_TIMEOUT` bound the proxy/agent. Completion is marked by
+  a trailing `[Task end]` sentinel; a `downloading` sidecar plus that marker
+  lets recovery discard a partial turn and re-fetch instead of duplicating or
+  accepting a truncated answer.
+
+### Security notes
+
+- The installed `ereader` agent asks before shell commands; Auto-accept is off
+  by default. Shell runs with Termux authority and can read the OpenCode
+  environment, including provider keys. Use a dedicated OpenCode config or
+  container and a narrow shell allowlist before enabling auto-accept.
+- OpenCode's session API is experimental; the proxy pins no version, so keep
+  OpenCode 2.4.x and rerun the proxy tests after upgrades.
+- The proxy reads the local service password; it does not log it.
+
+### Verification and pending work
+
+- Host tests: 901/901.
+- Proxy tests: 17/17 (fake OpenAI and fake OpenCode servers).
+- DOS geometry: passed.
+- `default` firmware: 5,459,488 bytes.
+- `gh_release` firmware: 5,407,536 bytes.
+- Real OpenCode 2.4.5 smoke checks: model list, Basic auth, a web-search
+  answer, a shell permission reply with `{"decision":"once"}`, final text
+  extraction, and a proxy `/v1/ask` round trip. The run used the installed
+  `ereader` agent.
+- Hardware is not tested: model dropdown fetch, task submit/leave/reopen,
+  approval/auto-accept, long tasks, screen-off, hotspot subnet change, low-heap
+  task paths, and OpenCode restart recovery.
+- All four initial handoff reviews (correctness, architecture, embedded,
+  i18n/docs) and their targeted follow-ups completed. The remaining findings
+  from the follow-ups (heap-check ordering, partial-turn recovery, queued-session
+  detection, permission/status cancellation, recoverable chunk failures,
+  translated approval errors, and model-id handling) were fixed and verified
+  with the final checks. No third review round was started.
+
+## 13. Notes and the Tools menu (uncommitted)
+
+Fork-only: `SCOPE.md` excludes notepads upstream. User guide: `docs/notes.md`.
+HTTP API: `docs/webserver-endpoints.md`.
+
+### What it adds
+
+- Home shows one **Tools** row instead of Ask AI. `src/activities/tools/` lists Ask
+  AI and Notes. It replaces Home, so the cover buffers are freed first. Ask AI also
+  stays in Settings > Connectivity.
+- `src/notes/NoteText.*`: text rules without hardware access (UTF-8 check, title,
+  names, revision hash, line wrapping). Host tests: `test/note_text/`.
+- `src/notes/NoteStore.*`: files in `/notes`. A save writes a temp file and then
+  replaces the note; `list()` restores a temp file left by a power cut.
+- `src/activities/notes/`: the list and the editor. The editor derives from
+  `KeyboardEntryActivity` and overrides its field hooks.
+- `NotesPage.html` and `/api/notes*`. A save carries the revision it was loaded with;
+  a mismatch returns 409 and the page offers a new note.
+- `FsHelpers::isAppTextFile()` keeps `/ai` and `/notes/*.txt` out of Recent Books and
+  the Library.
+- The Bluetooth keyboard mode "AI only" is now "AI and notes". The stored value and
+  the name `isAiTextEntry()` did not change.
+
+### Rules to keep
+
+- `NoteEditorActivity::textMutex` protects the text between `loop()` and `render()`.
+  Take the `RenderLock` first, never while holding the mutex.
+- `handleNoteSave()` compares the body length with `Content-Length`. Without this
+  check, a failed `String` allocation in `WebServer` would save an empty note.
+
+### Verification and open risks
+
+- Host tests 931/931, DOS geometry, `default` and `gh_release` builds. Screens, the
+  web page, and the API were checked in the X3 simulator.
+- Hardware is not tested: a Bluetooth keyboard in a note, heap with the radio on,
+  sleep during editing, and refresh speed.
+- Line wrapping has no cache. One 8 KB paragraph without a line break measures tens
+  of thousands of characters per repaint; check its speed on the device.
+- If the SD card cannot be written, sleep loses unsaved text.
+- Review proposals not done: composing the two editors from one keyboard host,
+  renaming `isAiTextEntry()`, and moving the revision check into `NoteStore`.

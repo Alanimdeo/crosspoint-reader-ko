@@ -31,7 +31,9 @@ Check [our Devices page](https://crosspointreader.com/devices) for the full list
 
 - **Tilt page turn (X3 and Sticky)**.
 
-- **Bluetooth page turners**: pair a remote under Settings → Connectivity → Bluetooth Page Turner. Map short and long presses to page turns, chapter navigation, the reader menu, or clipping selection.
+- **Bluetooth page turners and keyboards**: pair a BLE HID remote or keyboard under Settings → Connectivity → Bluetooth Devices. The page turner and keyboard switches are independent. Map short and long presses to page turns, chapter navigation, the reader menu, or clipping selection. A paired BLE keyboard types into text fields (search, Wi-Fi, OPDS, Ask AI, notes) in **All text fields** mode, or only in the Ask AI question and notes in **AI and notes** mode; see [Bluetooth keyboard](docs/bluetooth-input.md).
+
+- **Notes** (fork-only): write short notes on the device or in the web UI, under **Home → Tools → Notes**; see [Notes](docs/notes.md).
 
 - **USB Drive mode (X4Pro)**: access the SD card as USB mass storage.
 
@@ -48,7 +50,7 @@ Check [our Devices page](https://crosspointreader.com/devices) for the full list
   - Calibre wireless connect flow
   - OPDS browser with saved servers (up to 8), search, pagination, and direct download
   - OTA update checks and installs from GitHub releases
-  - AI assistant (fork-only): ask through a home-server proxy from Home → Ask AI (or Settings → Connectivity); answers appear in a chat view with follow-up questions, and the TXT archive is kept out of recents and the Library. See [AI assistant](docs/ai-assistant.md).
+  - AI assistant (fork-only): ask through a home-server or hotspot-phone proxy, optionally backed by an OpenCode agent with web search and short code execution; answers appear in a chat view with follow-up questions, long-running tasks and task-based tool approval are supported, and the TXT archive is kept out of recents and the Library. See [AI assistant](docs/ai-assistant.md).
 
 - **Customization**: night mode, multiple themes (Classic, Lyra, Lyra Extended, RoundedRaff), sleep screen modes including transparent overlays, front/side button remapping, status bar controls, power-button behavior, refresh cadence, and more.
 
