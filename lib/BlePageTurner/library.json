@@ -1,7 +1,7 @@
 {
   "name": "BlePageTurner",
   "version": "0.1.0",
-  "description": "Bluetooth page turner for e-ink readers: one module owns the BLE HID radio, decides when it may run, and routes remote presses to the book.",
+  "description": "Bluetooth page turner for e-ink readers: one module owns the BLE HID radio, decides when it may run, routes remote presses to the book, and hands typed keys to text-entry screens.",
   "build": {
     "srcDir": "src",
     "includeDir": "include"

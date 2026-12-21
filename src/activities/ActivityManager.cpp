@@ -424,6 +424,16 @@ bool ActivityManager::isRemoteReaderContext() const {
   return pendingAction == PendingAction::None && currentActivity && currentActivity->acceptsRemoteInput();
 }
 
+bool ActivityManager::isTextEntryContext() const {
+  return pendingAction == PendingAction::None && currentActivity && currentActivity->acceptsTextInput();
+}
+
+bool ActivityManager::isAiTextEntryContext() const { return isTextEntryContext() && currentActivity->isAiTextEntry(); }
+
+bool ActivityManager::isBleSettingsContext() const {
+  return pendingAction == PendingAction::None && currentActivity && currentActivity->isBluetoothSettings();
+}
+
 bool ActivityManager::remoteClick(const RemoteButton button) {
   if (!isRemoteReaderContext() || RenderLock::peek() || requestedUpdate.load()) return false;
   return mappedInput.injectRemoteClick(button);

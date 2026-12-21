@@ -1,6 +1,7 @@
 #include "KeyboardEntryActivity.h"
 
 #include <BidiUtils.h>
+#include <BlePageTurner.h>
 #include <HalGPIO.h>
 #include <I18n.h>
 
@@ -223,6 +224,7 @@ void KeyboardEntryActivity::onEnter() {
   delPressCount = 0;
   hintVisible = false;
   hintShowTime = 0;
+  closing = false;
   rightHeld = false;
   rightLongHandled = false;
   savedCursorPos = 0;
@@ -398,6 +400,117 @@ bool KeyboardEntryActivity::backspaceUtf8() {
   return true;
 }
 
+// --- Bluetooth keyboard (lib/BlePageTurner) ------------------------------------
+
+bool KeyboardEntryActivity::applyRemoteKeys() {
+  bleturner::TextKey key;
+  bool changed = false;
+  while (bleturner::popTextKey(key)) {
+    changed = applyRemoteKey(key.ch, key.keycode, key.mods, static_cast<uint8_t>(key.special)) || changed;
+    if (closing) break;
+  }
+  if (changed) requestUpdate();
+  return changed;
+}
+
+bool KeyboardEntryActivity::applyRemoteKey(const char ch, const uint8_t keycode, const uint8_t mods,
+                                           const uint8_t specialCode) {
+  // A chord with Ctrl/Alt/GUI is not text; the field has no shortcuts to run.
+  constexpr uint8_t kCtrlAltGui = 0x01 | 0x04 | 0x08 | 0x10 | 0x40 | 0x80;
+  if ((mods & kCtrlAltGui) != 0) return false;
+  delPressCount = 0;
+  hintVisible = false;
+  // The keyboard's own language key (HID LANG1/LANG2) matches the on-screen 한/영 key: it
+  // toggles the Korean layer's two scripts, and does nothing on a Latin-only layout.
+  if ((keycode == 0x90 || keycode == 0x91) && layoutId == keyboard_layouts::KOREAN_LAYOUT_ID) {
+    commitComposition();
+    koreanMode = !koreanMode;
+    shifted = false;
+    symbols = false;
+    clampSelection();
+    return true;
+  }
+  switch (static_cast<bleturner::SpecialKey>(specialCode)) {
+    case bleturner::SpecialKey::Enter:
+      commitComposition();
+      return onEnterKey();
+    case bleturner::SpecialKey::Escape:
+      onCancel();
+      return true;
+    case bleturner::SpecialKey::Backspace:
+      return deleteBackward();
+    case bleturner::SpecialKey::Delete: {
+      if (cursorPos >= text.length()) return false;
+      commitComposition();
+      const size_t next = utf8Next(text, cursorPos);
+      text.erase(cursorPos, next - cursorPos);
+      return true;
+    }
+    case bleturner::SpecialKey::Left:
+      return moveCursorBy(-1);
+    case bleturner::SpecialKey::Right:
+      return moveCursorBy(1);
+    case bleturner::SpecialKey::Home: {
+      commitComposition();
+      const bool modeChanged = cursorMode || togglePos;
+      cursorMode = false;
+      togglePos = false;
+      const size_t home = homePosition();
+      if (cursorPos == home) return modeChanged;
+      cursorPos = home;
+      return true;
+    }
+    case bleturner::SpecialKey::End: {
+      commitComposition();
+      const bool modeChanged = cursorMode || togglePos;
+      cursorMode = false;
+      togglePos = false;
+      const size_t end = endPosition();
+      if (cursorPos == end) return modeChanged;
+      cursorPos = end;
+      return true;
+    }
+    case bleturner::SpecialKey::Up:
+    case bleturner::SpecialKey::Down:
+      commitComposition();
+      return moveCursorLines(static_cast<bleturner::SpecialKey>(specialCode) == bleturner::SpecialKey::Up ? -1 : 1,
+                             /*page=*/false);
+    case bleturner::SpecialKey::PageUp:
+    case bleturner::SpecialKey::PageDown:
+      commitComposition();
+      return moveCursorLines(static_cast<bleturner::SpecialKey>(specialCode) == bleturner::SpecialKey::PageUp ? -1 : 1,
+                             /*page=*/true);
+    case bleturner::SpecialKey::None:
+      break;
+    default:
+      return false;  // Tab
+  }
+  if (ch == 0) return false;
+  // A physical letter follows the Korean mode, not the visible layer: HID has no OS layout.
+  const bool letter = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+  if (koreanMode && letter && !symbols && inputType != InputType::Url) return feedHangul(ch);
+  commitComposition();
+  const char out[2] = {ch, 0};
+  const size_t before = text.length();
+  insertUtf8(out);
+  return text.length() != before;
+}
+
+bool KeyboardEntryActivity::moveCursorBy(const int direction) {
+  commitComposition();
+  const bool modeChanged = cursorMode || togglePos;
+  cursorMode = false;
+  togglePos = false;
+  if (direction < 0) {
+    if (cursorPos == 0) return modeChanged;
+    cursorPos = utf8Prev(text, cursorPos);
+  } else {
+    if (cursorPos >= text.length()) return modeChanged;
+    cursorPos = utf8Next(text, cursorPos);
+  }
+  return true;
+}
+
 bool KeyboardEntryActivity::activateValue(const int16_t value, const bool longPress) {
   switch (value) {
     case fui::QWERTY_KEY_SHIFT:
@@ -456,15 +569,10 @@ bool KeyboardEntryActivity::activateValue(const int16_t value, const bool longPr
       return true;
     case fui::QWERTY_KEY_ENTER:
       commitComposition();
-      onComplete(text);
-      return false;
+      return onEnterKey();
     case fui::QWERTY_KEY_BACKSPACE:
       if (longPress) {
-        composer.commit();
-        compositionStart = 0;
-        compositionLen = 0;
-        text.clear();
-        cursorPos = 0;
+        clearField();
         return true;
       }
       delPressCount++;
@@ -510,11 +618,7 @@ bool KeyboardEntryActivity::clearAllOrAltOnSelected() {
   const fui::KeyboardKey* key = selectedKey();
   if (!key) return false;
   if (key->value == fui::QWERTY_KEY_BACKSPACE) {
-    composer.commit();
-    compositionStart = 0;
-    compositionLen = 0;
-    text.clear();
-    cursorPos = 0;
+    clearField();
     return true;
   }
   // Explicit alts and the letter case-flip, same as touch long-press.
@@ -708,6 +812,11 @@ fui::Rect KeyboardEntryActivity::keyboardRect() const {
 }
 
 void KeyboardEntryActivity::loop() {
+  // Typed keys go first: a held on-screen key must not starve a real keyboard.
+  if (closing) return;
+  applyRemoteKeys();
+  if (closing) return;
+
   int tx = 0;
   int ty = 0;
 
@@ -913,10 +1022,18 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   renderer.clearScreen();
 
   const auto pageWidth = renderer.getScreenWidth();
-  const Rect content = UITheme::getContentArea(renderer);  // bezel-safe content bounds
   const auto& metrics = UITheme::getInstance().getMetrics();
 
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, title.c_str());
+  drawField();
+  drawKeyboard();
+  drawHints();
+  renderer.displayBuffer();
+}
+
+void KeyboardEntryActivity::drawField() {
+  const Rect content = UITheme::getContentArea(renderer);  // bezel-safe content bounds
+  const auto& metrics = UITheme::getInstance().getMetrics();
 
   const int lineHeight = renderer.getLineHeight(UI_12_FONT_ID);
   const int inputStartY = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing +
@@ -1090,10 +1207,6 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   }
 
   const fui::Rect kbRect = keyboardRect();
-  const int keysHeight = keyboardKeysHeight(metrics, currentLayout().rowCount, mappedInput.hasTouch());
-  const fui::Rect keysRect{kbRect.x, static_cast<int16_t>(kbRect.y + (kbRect.height - keysHeight) / 2), kbRect.width,
-                           static_cast<int16_t>(keysHeight)};
-
   const int tipsLh = renderer.getLineHeight(SMALL_FONT_ID);
   const int underlineBottom = inputStartY + inputHeight + lineHeight + metrics.verticalSpacing + 4;
   auto drawTip = [&](const char* tip, int y) { renderer.drawCenteredText(SMALL_FONT_ID, y, tip, true); };
@@ -1144,6 +1257,14 @@ void KeyboardEntryActivity::render(RenderLock&&) {
       }
     }
   }
+}
+
+void KeyboardEntryActivity::drawKeyboard() {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const fui::Rect kbRect = keyboardRect();
+  const int keysHeight = keyboardKeysHeight(metrics, currentLayout().rowCount, mappedInput.hasTouch());
+  const fui::Rect keysRect{kbRect.x, static_cast<int16_t>(kbRect.y + (kbRect.height - keysHeight) / 2), kbRect.width,
+                           static_cast<int16_t>(keysHeight)};
 
   // The FreeInkUI keyboard draws the keys and registers their hit rects into
   // `interactions`; loop() (the main task) routes touch snapshots against
@@ -1163,7 +1284,7 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   const fui::KeyboardLayout& layout = currentLayout();
   props.layout = &layout;
   props.keyAction = ACTION_KEY;  // one action id; loop() dispatches on key value
-  props.okLabel = tr(STR_OK_BUTTON);
+  props.okLabel = enterKeyLabel();
   // Match the label to the layer the mode key leads back from: the symbols
   // layer and the URL snippet panel both label it "abc" in the static tables.
   props.modeLabel =
@@ -1186,21 +1307,40 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   fui::keyboard(frame, keysRect, props);
   interactions.publish();
   interactionsReady = true;
+}
 
+void KeyboardEntryActivity::drawHints() {
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 
   GUI.drawSideButtonHints(renderer, ">", "<");
+}
 
-  renderer.displayBuffer();
+const char* KeyboardEntryActivity::enterKeyLabel() const { return tr(STR_OK_BUTTON); }
+
+bool KeyboardEntryActivity::onEnterKey() {
+  onComplete(text);
+  return false;
+}
+
+void KeyboardEntryActivity::clearField() {
+  text.clear();
+  cursorPos = 0;
+  commitComposition();
 }
 
 void KeyboardEntryActivity::onComplete(std::string text) {
+  // The radio teardown can defer the pop for a few passes. Stop taking input now so a second
+  // Back/Confirm click cannot replace this result with a cancel.
+  if (closing) return;
+  closing = true;
   setResult(KeyboardResult{std::move(text)});
   finish();
 }
 
 void KeyboardEntryActivity::onCancel() {
+  if (closing) return;
+  closing = true;
   ActivityResult result;
   result.isCancelled = true;
   setResult(std::move(result));

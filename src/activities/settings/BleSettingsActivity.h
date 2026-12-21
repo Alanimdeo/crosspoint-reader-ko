@@ -19,6 +19,7 @@ class BleSettingsActivity final : public UiListActivity {
 
   void onEnter() override;
   void loop() override;
+  bool isBluetoothSettings() const override { return true; }
 
  private:
   int listCount() const override { return static_cast<int>(rows.size()); }
@@ -43,6 +44,10 @@ class BleSettingsActivity final : public UiListActivity {
   std::vector<freeink::ui::ListItem> rows;
   std::vector<std::string> labels;
   std::string status;
+  // Host-display pairing code from the peer (keyboards often ask for one). The code is only
+  // shown while its connection attempt is live; 000000 is a valid code, so `valid` is separate.
+  uint32_t pairingPasskey = 0;
+  bool pairingPasskeyValid = false;
   uint32_t shownSignature = 0;
   uint32_t radioVisit = 0;
   unsigned long lastPollMs = 0;

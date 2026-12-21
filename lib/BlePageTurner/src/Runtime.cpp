@@ -45,6 +45,10 @@ std::atomic<bool> readerStartDeferred{false};
 std::atomic<bool> radioIdleStopped{false};
 std::atomic<bool> rearmRequested{false};
 std::atomic<bool> heldForBuild{false};
+// Why the start in flight was asked for: only a book's refusal is remembered as a deferred
+// book start (holdsHeap and the reader's retry path read that flag).
+enum class StartPurpose : uint8_t { Reader, Home, Text, Settings };
+std::atomic<StartPurpose> startPurpose{StartPurpose::Reader};
 bool connectRequested = false;
 std::atomic<Why> startRefusal{Why::Ok};
 // The start in flight was asked for at Home (S3 profile): its heap rules differ. Set by the starter.
@@ -94,6 +98,8 @@ RadioInputs inputsFor(const Phase phase, const Scene& s) {
   RadioInputs in{};
   in.phase = phase;
   in.enabled = config->enabled != 0;
+  in.keyboardMode = config->keyboard;
+  in.textEntryAi = s.textEntryAi;
   in.where = s.where;
   in.pageShown = s.pageShown;
   in.bookIndexing = s.bookIndexing;
@@ -197,11 +203,12 @@ void finishAttempt(const bool started, const bool reportReaderFailure) {
 }
 
 bool startSync() {
-  startFromHome.store(false, std::memory_order_relaxed);
-  radioIdleStopped.store(false, std::memory_order_relaxed);
-  readerStartDeferred.store(false, std::memory_order_relaxed);
   bool expected = false;
   if (!attemptInFlight.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return false;
+  startFromHome.store(false, std::memory_order_relaxed);
+  startPurpose.store(StartPurpose::Settings, std::memory_order_relaxed);
+  radioIdleStopped.store(false, std::memory_order_relaxed);
+  readerStartDeferred.store(false, std::memory_order_relaxed);
   attemptCancelled.store(false, std::memory_order_release);
   host->holdFullSpeed(true);
   const bool started = beginOwned();
@@ -234,7 +241,17 @@ void armReconnectOnce() {
   if (visit.reconnectArmed || port::stopping()) return;
   visit.reconnectArmed = true;
   if (!port::armBondedReconnect(config->pick, config->peerAddr)) {
-    say(false, "Bonded reader reconnect was not armed\n");
+    say(false, "Bonded peer reconnect was not armed\n");
+  }
+}
+
+// A text-entry screen with the radio up: keep the link and let the screen drain the decoded
+// keys itself (popTextKey). Raw edges belong to remote bindings, so they are dropped here.
+void serveText() {
+  armReconnectOnce();
+  port::poll();
+  port::RawEdge edge;
+  while (port::popRaw(edge)) {
   }
 }
 
@@ -316,14 +333,14 @@ namespace detail {
 
 void startTask() {
   const bool started = beginOwned();
-  finishAttempt(started, true);
+  finishAttempt(started, startPurpose.load(std::memory_order_relaxed) == StartPurpose::Reader);
 }
 
 bool startAsync() {
-  radioIdleStopped.store(false, std::memory_order_relaxed);
-  readerStartDeferred.store(false, std::memory_order_relaxed);
   bool expected = false;
   if (!attemptInFlight.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return false;
+  radioIdleStopped.store(false, std::memory_order_relaxed);
+  readerStartDeferred.store(false, std::memory_order_relaxed);
   if (port::stopping() || port::running()) {
     const bool running = port::running();
     attemptInFlight.store(false, std::memory_order_release);
@@ -332,7 +349,7 @@ bool startAsync() {
   attemptCancelled.store(false, std::memory_order_release);
   host->holdFullSpeed(true);
   if (!port::spawnStart()) {
-    finishAttempt(false, true);
+    finishAttempt(false, startPurpose.load(std::memory_order_relaxed) == StartPurpose::Reader);
     return false;
   }
   return true;
@@ -377,6 +394,7 @@ void resetForTests() {
   connectRequested = false;
   startRefusal.store(Why::Ok);
   startFromHome.store(false);
+  startPurpose.store(StartPurpose::Reader);
   heapTracker.fragmentedInRow = 0;
   heapTracker.wanted.store(false);
   visit = Visit{};
@@ -406,6 +424,16 @@ bool tick(const Scene& s) {
   bool acted = false;
   // A book visit starts: the book comes in front, or another visit of it does.
   const bool entered = s.where == Where::Reader && (lastScene.where != Where::Reader || s.visit != lastScene.visit);
+  // Typed keys belong to their screen: a held Enter or Space must not turn a page if the radio
+  // stays up, and a key queued for the previous screen must not be typed into a new field.
+  if ((lastScene.where == Where::TextEntry) != (s.where == Where::TextEntry)) {
+    port::RawEdge edge;
+    while (port::popRaw(edge)) {
+    }
+    port::KeyPress key;
+    while (port::popKey(key)) {
+    }
+  }
   lastScene = s;
   // Finish a stop in the background without blocking input.
   if (port::stopping() && port::nowMs() - lastCleanupMs >= 250) {
@@ -420,9 +448,14 @@ bool tick(const Scene& s) {
   }
 
   const bool reader = s.where == Where::Reader;
+  // A text-entry screen keeps the keyboard link for its visit; its keys are typed, not routed.
+  const bool textEntry = s.where == Where::TextEntry;
   // S3 profile: Home may start the radio too, once its first frame is up and a remote is chosen.
   const bool home = s.where == Where::Home && activeProfile().homeStartLargest != 0;
-  if (!(reader || home) || !config->enabled || s.visit != visit.id) {
+  // The switch that owns this screen. When it is off, the visit is reset so toggling it back
+  // on starts the radio again; a keyboard-only text screen must not reset every pass.
+  const bool screenFeatureOn = textEntry ? config->keyboard != kKeyboardOff : config->enabled != 0;
+  if (!(reader || home || textEntry) || !screenFeatureOn || s.visit != visit.id) {
     // A build hold belongs to one book visit; the next visit may start the radio again.
     if (s.visit != visit.id) heldForBuild.store(false, std::memory_order_relaxed);
     visit.attempted = false;
@@ -490,13 +523,24 @@ bool tick(const Scene& s) {
         (port::running() || host->yieldForRadio())) {
       visit.attempted = true;
       if (!port::running()) {
-        startFromHome.store(home, std::memory_order_relaxed);
+        // A start already in flight owns its purpose; startAsync's CAS refuses this one.
+        if (!attemptInFlight.load(std::memory_order_acquire)) {
+          startFromHome.store(home, std::memory_order_relaxed);
+          // Only a book's refusal is a deferred book start; text entry and Home fall back for
+          // this visit instead (startTask reads the same purpose when the failure is async).
+          startPurpose.store(reader      ? StartPurpose::Reader
+                             : textEntry ? StartPurpose::Text
+                                         : StartPurpose::Home,
+                             std::memory_order_relaxed);
+        }
         const bool started = detail::startAsync();
-        if (!started) readerStartDeferred.store(true, std::memory_order_relaxed);
+        if (!started && reader) readerStartDeferred.store(true, std::memory_order_relaxed);
+        const char* const who = reader ? "Reader" : textEntry ? "Text-entry" : "Home";
         if (started) {
-          say(false, "Reader BLE start requested\n");
+          say(false, "%s BLE start requested\n", who);
         } else {
-          say(true, "Reader BLE start deferred: insufficient memory or unavailable radio\n");
+          say(true, "%s BLE start %s: insufficient memory or unavailable radio\n", who,
+              reader ? "deferred" : "unavailable");
         }
       }
     }
@@ -506,11 +550,15 @@ bool tick(const Scene& s) {
       in.linked = port::connected();
       const auto activity = port::connectionActivity();
       const uint32_t now = port::nowMs();
-      in.connectionBusy = activity.busy;
-      if (in.linked || activity.busy || !idleClockRunning || activity.advertisements != idleAdvertisements) {
+      // A bonded keyboard that is asleep makes the SDK retry every few seconds. A text screen
+      // must not let those retries reset its idle clock: with no link for the whole limit, the
+      // radio stops even while an attempt is in flight.
+      const bool connectionBusy = textEntry ? false : activity.busy;
+      in.connectionBusy = connectionBusy;
+      if (in.linked || connectionBusy || !idleClockRunning || activity.advertisements != idleAdvertisements) {
         idleSinceMs = now;
       }
-      idleClockRunning = !in.linked && !activity.busy;
+      idleClockRunning = !in.linked && !connectionBusy;
       idleAdvertisements = activity.advertisements;
       in.phase = Phase::Running;
       in.idleMs = now - idleSinceMs;
@@ -525,6 +573,7 @@ bool tick(const Scene& s) {
       idleClockRunning = false;
     }
     if (reader && !attemptInFlight.load(std::memory_order_acquire) && port::running()) acted = serveReader();
+    if (textEntry && !attemptInFlight.load(std::memory_order_acquire) && port::running()) serveText();
     // At Home nothing takes a remote's presses; drop them rather than carry them into the next book.
     // The remote links here too, so the book finds it up.
     if (home && !attemptInFlight.load(std::memory_order_acquire) && port::running()) {
@@ -591,7 +640,7 @@ void settleStart() {
 }
 
 BuildRelease beforeChapterBuild() {
-  if (!config->enabled || radioIdleStopped.load(std::memory_order_relaxed) ||
+  if (!anyFeatureEnabled(*config) || radioIdleStopped.load(std::memory_order_relaxed) ||
       heldForBuild.load(std::memory_order_relaxed))
     return BuildRelease::NotHeld;
   settleStart();
@@ -621,8 +670,10 @@ void afterPaint() {
 
 bool holdsHeap() {
   // An enabled preference alone is configuration: only a radio that owns or is acquiring its
-  // memory, or a book start refused for memory, keeps the book's background work parked.
-  return config->enabled && (busy() || readerStartDeferred.load(std::memory_order_relaxed));
+  // memory, or a book start refused for memory, keeps the book's background work parked. A
+  // keyboard-only mode counts when its text screen holds the radio, so a book build behind it
+  // can still park.
+  return anyFeatureEnabled(*config) && (busy() || readerStartDeferred.load(std::memory_order_relaxed));
 }
 
 Status status() {
@@ -676,7 +727,7 @@ bool pair(const char* addr, const char* name) {
   // Only a candidate until it links: a pairing that fails must not replace a bonded choice with
   // an address the stack cannot reconnect.
   pairing = Pairing{};
-  if (!config->enabled || !switchOn() || !port::connect(addr)) return false;
+  if (!anyFeatureEnabled(*config) || !switchOn() || !port::connect(addr)) return false;
   strncpy(pairing.addr, addr, sizeof(pairing.addr) - 1);
   strncpy(pairing.name, name, sizeof(pairing.name) - 1);
   return true;
@@ -703,6 +754,22 @@ uint8_t foundCount() { return port::foundCount(); }
 Peer found(const uint8_t index) { return port::found(index); }
 Peer linked() { return port::linked(); }
 bool takeConnectFailure(char* out, const size_t outLen) { return port::takeConnectFailure(out, outLen); }
+bool takePairingPasskey(uint32_t& passkey) { return port::takePairingPasskey(passkey); }
+
+bool popTextKey(TextKey& out) {
+  if (lastScene.where != Where::TextEntry || !port::running()) return false;
+  if (!keyboardWanted(inputsFor(Phase::Running, lastScene))) return false;
+  port::KeyPress key;
+  while (port::popKey(key)) {
+    if (!key.pressed) continue;
+    out.ch = key.ch;
+    out.keycode = key.keycode;
+    out.mods = key.mods;
+    out.special = key.special;
+    return true;
+  }
+  return false;
+}
 
 bool pollEvent(Event& event) {
   port::KeyPress key;

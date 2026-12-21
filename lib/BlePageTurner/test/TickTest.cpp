@@ -22,6 +22,7 @@ class TickTest : public ::testing::Test {
   void SetUp() override {
     fake::reset();
     config.enabled = 1;
+    config.keyboard = bleturner::kKeyboardAll;
     std::strcpy(config.peerAddr, "7d:de:5c:bd:ae:ca");
     bleturner::begin(fake::hostFns(), config);
     // Starts run on their own task: queued, run by the test after the pass that asked.
@@ -232,6 +233,7 @@ TEST_F(TickTest, BuildHoldDoesNotOutliveTheVisit) {
 
 TEST_F(TickTest, BuildLeavesAnOffOrIdleRadioAlone) {
   config.enabled = 0;
+  config.keyboard = bleturner::kKeyboardOff;
   EXPECT_EQ(bleturner::beforeChapterBuild(), BuildRelease::NotHeld);
   config.enabled = 1;
   ASSERT_TRUE(bleturner::detail::stopForIdle());
@@ -643,7 +645,312 @@ TEST_F(TickTest, HoldsHeapWhileTheRadioOwnsOrAsksForIt) {
   radio().runStart();
   EXPECT_TRUE(bleturner::holdsHeap()) << "running";
   config.enabled = 0;
-  EXPECT_FALSE(bleturner::holdsHeap()) << "switched off in settings: the book stops deferring at once";
+  config.keyboard = bleturner::kKeyboardOff;
+  EXPECT_FALSE(bleturner::holdsHeap()) << "both switches off: the book stops deferring at once";
+}
+
+// A keyboard-entry screen: no book, no page, but one chosen peer is enough to start the radio.
+TEST_F(TickTest, TextEntryStartsTheRadioWithoutABook) {
+  Scene text{};
+  text.where = bleturner::Where::TextEntry;
+  text.visit = 1;
+  pass(text);
+  EXPECT_TRUE(radio().running);
+  EXPECT_EQ(radio().beginCalls, 1u);
+  bleturner::TextKey out;
+  EXPECT_FALSE(bleturner::popTextKey(out)) << "an empty ring has no key";
+}
+
+// The keyboard mode gates its own radio: AI-only starts only in the Ask AI field.
+TEST_F(TickTest, AiOnlyKeyboardStartsOnlyInTheAiField) {
+  config.keyboard = bleturner::kKeyboardAi;
+  Scene text{};
+  text.where = bleturner::Where::TextEntry;
+  text.visit = 1;
+  pass(text);
+  EXPECT_FALSE(radio().running);
+
+  Scene ai{};
+  ai.where = bleturner::Where::TextEntry;
+  ai.visit = 2;
+  ai.textEntryAi = true;
+  pass(ai);
+  EXPECT_TRUE(radio().running);
+}
+
+// The requested combination: page turner off, keyboard AI-only.
+TEST_F(TickTest, PageTurnerOffStillAllowsTheAiKeyboard) {
+  config.enabled = 0;
+  config.keyboard = bleturner::kKeyboardAi;
+  Scene ai{};
+  ai.where = bleturner::Where::TextEntry;
+  ai.visit = 1;
+  ai.textEntryAi = true;
+  pass(ai);
+  ASSERT_TRUE(radio().running);
+
+  ASSERT_TRUE(bleturner::beforeScreenChange(0, false));
+  pass(fake::reading(2));
+  EXPECT_FALSE(radio().running) << "the page turner is off; the book must not start it";
+}
+
+// The settings screen is a pairing screen: a keyboard-only setup must be able to start the
+// radio there even with the page turner off.
+TEST_F(TickTest, KeyboardOnlySettingsScreenCanStartForPairing) {
+  config.enabled = 0;
+  config.keyboard = bleturner::kKeyboardAi;
+  Scene settings{};
+  settings.where = bleturner::Where::PairingScreen;
+  settings.visit = 1;
+  pass(settings);
+  EXPECT_TRUE(radio().running);
+}
+
+// The reverse: page turner on, keyboard off. The reader works, the text field does not.
+// A keyboard-only setup must also drain the decoded keys; the page-turner switch is not the
+// gate for typing.
+TEST_F(TickTest, KeyboardOnlyTextEntryDrainsKeys) {
+  config.enabled = 0;
+  config.keyboard = bleturner::kKeyboardAi;
+  Scene ai{};
+  ai.where = bleturner::Where::TextEntry;
+  ai.visit = 1;
+  ai.textEntryAi = true;
+  pass(ai);
+  ASSERT_TRUE(radio().running);
+
+  bleturner::port::KeyPress key;
+  key.ch = 'a';
+  radio().keys.push_back(key);
+  pass(ai);
+  bleturner::TextKey out;
+  ASSERT_TRUE(bleturner::popTextKey(out));
+  EXPECT_EQ(out.ch, 'a');
+}
+
+// A release frame is not a typed character: drain it and take the next press.
+TEST_F(TickTest, TextEntrySkipsKeyReleases) {
+  Scene text{};
+  text.where = bleturner::Where::TextEntry;
+  text.visit = 1;
+  pass(text);
+  ASSERT_TRUE(radio().running);
+
+  bleturner::port::KeyPress release;
+  release.ch = 'a';
+  release.pressed = false;
+  radio().keys.push_back(release);
+  bleturner::port::KeyPress press;
+  press.ch = 'b';
+  press.pressed = true;
+  radio().keys.push_back(press);
+
+  bleturner::TextKey out;
+  ASSERT_TRUE(bleturner::popTextKey(out));
+  EXPECT_EQ(out.ch, 'b');
+  EXPECT_FALSE(bleturner::popTextKey(out));
+}
+
+// Pairing must not depend on the page-turner switch when the keyboard is the enabled feature.
+TEST_F(TickTest, PairWorksWithOnlyTheKeyboardEnabled) {
+  config.enabled = 0;
+  config.keyboard = bleturner::kKeyboardAi;
+  EXPECT_TRUE(bleturner::pair("7d:de:5c:bd:ae:ca", "Keyboard"));
+  EXPECT_TRUE(radio().running);
+}
+
+// The keyboard-only visit must reach the ordinary 30 s idle stop, not reset its clock every
+// pass because the page turner is off.
+TEST_F(TickTest, KeyboardOnlyTextEntryStopsAnUnlinkedRadioAtTheIdleLimit) {
+  config.enabled = 0;
+  config.keyboard = bleturner::kKeyboardAi;
+  Scene ai{};
+  ai.where = bleturner::Where::TextEntry;
+  ai.visit = 1;
+  ai.textEntryAi = true;
+  pass(ai);
+  ASSERT_TRUE(radio().running);
+  radio().now += 30000;
+  pass(ai);
+  ASSERT_TRUE(radio().running) << "the first pass starts the idle clock";
+  radio().now += 30000;
+  pass(ai);
+  EXPECT_FALSE(radio().running);
+}
+
+TEST_F(TickTest, PageTurnerOnKeyboardOffLeavesTheTextFieldAlone) {
+  config.enabled = 1;
+  config.keyboard = bleturner::kKeyboardOff;
+  pass(fake::reading());
+  ASSERT_TRUE(radio().running);
+
+  ASSERT_TRUE(bleturner::beforeScreenChange(0, false));
+  Scene text{};
+  text.where = bleturner::Where::TextEntry;
+  text.visit = 2;
+  pass(text);
+  EXPECT_FALSE(radio().running);
+}
+
+TEST_F(TickTest, TextEntryWithoutAChosenPeerStaysOff) {
+  config.peerAddr[0] = '\0';
+  Scene text{};
+  text.where = bleturner::Where::TextEntry;
+  text.visit = 1;
+  pass(text);
+  EXPECT_FALSE(radio().running);
+  EXPECT_EQ(radio().beginCalls, 0u);
+}
+
+// Typed keys belong to the field: tick() must not turn them into page actions, and the screen
+// drains them itself. A pause between keys is not the idle rule's business.
+TEST_F(TickTest, TextEntryLeavesKeysToTheFieldAndKeepsTheLink) {
+  Scene text{};
+  text.where = bleturner::Where::TextEntry;
+  text.visit = 1;
+  pass(text);
+  ASSERT_TRUE(radio().running);
+  radio().connected = true;
+
+  bleturner::port::KeyPress key;
+  key.ch = 'a';
+  key.keycode = 0x04;
+  radio().keys.push_back(key);
+  key.ch = 0;
+  key.keycode = bleturner::kUsageSpace;
+  radio().keys.push_back(key);
+
+  EXPECT_FALSE(pass(text)) << "nothing acted on the book";
+  EXPECT_TRUE(host().delivered.empty());
+
+  bleturner::TextKey out;
+  ASSERT_TRUE(bleturner::popTextKey(out));
+  EXPECT_EQ(out.ch, 'a');
+  ASSERT_TRUE(bleturner::popTextKey(out));
+  EXPECT_EQ(out.special, bleturner::SpecialKey::None);
+  EXPECT_EQ(out.keycode, bleturner::kUsageSpace);
+  EXPECT_FALSE(bleturner::popTextKey(out));
+
+  radio().now += 120000;
+  pass(text);
+  EXPECT_TRUE(radio().running);
+  EXPECT_EQ(radio().endCalls, 0u);
+}
+
+TEST_F(TickTest, TextEntryKeysStayAScreenConcern) {
+  Scene text{};
+  text.where = bleturner::Where::TextEntry;
+  text.visit = 1;
+  pass(text);
+  ASSERT_TRUE(radio().running);
+
+  bleturner::port::KeyPress key;
+  key.ch = 'x';
+  radio().keys.push_back(key);
+
+  // A reader pass never drains the typing screen's ring.
+  ASSERT_TRUE(bleturner::beforeScreenChange(0, false));
+  EXPECT_FALSE(radio().running);
+  bleturner::TextKey out;
+  EXPECT_FALSE(bleturner::popTextKey(out));
+}
+
+// A key queued for the previous screen must not be typed into a newly opened field.
+TEST_F(TickTest, TextEntryDropsKeysQueuedForThePreviousScreen) {
+  pass(fake::reading());
+  ASSERT_TRUE(radio().running);
+  bleturner::port::KeyPress key;
+  key.ch = 'p';
+  radio().keys.push_back(key);
+
+  Scene text{};
+  text.where = bleturner::Where::TextEntry;
+  text.visit = 2;
+  pass(text);
+  bleturner::TextKey out;
+  EXPECT_FALSE(bleturner::popTextKey(out));
+  EXPECT_TRUE(radio().keys.empty());
+}
+
+// A text screen's queued keys end with it even when the radio stays up for the next screen.
+TEST_F(TickTest, TextEntryKeysAreDroppedWhenTheScreenCloses) {
+  Scene text{};
+  text.where = bleturner::Where::TextEntry;
+  text.visit = 1;
+  pass(text);
+  ASSERT_TRUE(radio().running);
+
+  bleturner::port::KeyPress key;
+  key.ch = 'x';
+  radio().keys.push_back(key);
+
+  Scene elsewhere{};
+  elsewhere.where = bleturner::Where::Elsewhere;
+  elsewhere.visit = 2;
+  pass(elsewhere);
+  EXPECT_TRUE(radio().running) << "Running keeps the stack outside the book";
+  bleturner::TextKey out;
+  EXPECT_FALSE(bleturner::popTextKey(out));
+  EXPECT_TRUE(radio().keys.empty()) << "the held key must not reach the next screen";
+
+  pass(text);
+  EXPECT_FALSE(bleturner::popTextKey(out));
+}
+
+// A text screen that cannot start for memory is not a deferred book start: it falls back to
+// the on-screen keyboard, and the book's background work is not parked for it.
+TEST_F(TickTest, RefusedTextEntryStartDoesNotDeferTheBook) {
+  host().heap = {81919, 32768};
+  Scene text{};
+  text.where = bleturner::Where::TextEntry;
+  text.visit = 1;
+  pass(text);
+  EXPECT_FALSE(radio().running);
+  EXPECT_FALSE(bleturner::status().readerDeferred);
+  EXPECT_FALSE(bleturner::holdsHeap());
+}
+
+// A settings start that loses the attempt race must not relabel the book start already in
+// flight: its failure still counts as the book's deferred start.
+TEST_F(TickTest, SettingsStartDoesNotStealAnInFlightBookStartPurpose) {
+  host().heap = {81919, 32768};
+  bleturner::tick(fake::reading());
+  ASSERT_TRUE(radio().startQueued);
+  EXPECT_FALSE(bleturner::switchOn()) << "the queued book start owns the attempt";
+  radio().runStart();
+  EXPECT_TRUE(bleturner::status().readerDeferred);
+}
+
+// With no keyboard linked, an open field follows the normal idle rule instead of holding the
+// radio (and the CPU at full speed) until the user closes it.
+TEST_F(TickTest, TextEntryStopsAnUnlinkedRadioAtTheIdleLimit) {
+  Scene text{};
+  text.where = bleturner::Where::TextEntry;
+  text.visit = 1;
+  pass(text);
+  ASSERT_TRUE(radio().running);
+  radio().now += 30000;
+  pass(text);
+  ASSERT_TRUE(radio().running) << "the first pass starts the idle clock";
+  radio().now += 30000;
+  pass(text);
+  EXPECT_FALSE(radio().running);
+}
+
+// A bonded keyboard that is off makes the SDK retry every few seconds. Those attempts must
+// not reset the text screen's idle clock and keep the radio up forever.
+TEST_F(TickTest, TextEntryIgnoresReconnectAttemptsForItsIdleStop) {
+  Scene text{};
+  text.where = bleturner::Where::TextEntry;
+  text.visit = 1;
+  pass(text);
+  ASSERT_TRUE(radio().running);
+  radio().connecting = true;
+  for (int i = 0; i < 4; ++i) {
+    radio().now += 10000;
+    pass(text);
+  }
+  EXPECT_FALSE(radio().running);
 }
 
 }  // namespace

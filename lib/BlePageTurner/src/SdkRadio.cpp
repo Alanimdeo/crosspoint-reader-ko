@@ -39,6 +39,41 @@ void startTaskEntry(void*) {
 
 Peer peerOf(const char* addr, const char* name) { return Peer{addr, name}; }
 
+// The SDK's special keys, in the module's own numbering (RadioPort.h).
+SpecialKey specialOf(const freeink::SpecialKey key) {
+  switch (key) {
+    case freeink::SpecialKey::None:
+      return SpecialKey::None;
+    case freeink::SpecialKey::Enter:
+      return SpecialKey::Enter;
+    case freeink::SpecialKey::Backspace:
+      return SpecialKey::Backspace;
+    case freeink::SpecialKey::Tab:
+      return SpecialKey::Tab;
+    case freeink::SpecialKey::Escape:
+      return SpecialKey::Escape;
+    case freeink::SpecialKey::Delete:
+      return SpecialKey::Delete;
+    case freeink::SpecialKey::Left:
+      return SpecialKey::Left;
+    case freeink::SpecialKey::Right:
+      return SpecialKey::Right;
+    case freeink::SpecialKey::Up:
+      return SpecialKey::Up;
+    case freeink::SpecialKey::Down:
+      return SpecialKey::Down;
+    case freeink::SpecialKey::Home:
+      return SpecialKey::Home;
+    case freeink::SpecialKey::End:
+      return SpecialKey::End;
+    case freeink::SpecialKey::PageUp:
+      return SpecialKey::PageUp;
+    case freeink::SpecialKey::PageDown:
+      return SpecialKey::PageDown;
+  }
+  return SpecialKey::None;
+}
+
 }  // namespace
 
 bool compiledIn() { return true; }
@@ -74,6 +109,8 @@ bool popKey(KeyPress& out) {
   out.keycode = ev.keycode;
   out.mods = ev.mods;
   out.pressed = ev.pressed;
+  out.ch = ev.ch;
+  out.special = specialOf(ev.special);
   return true;
 }
 
@@ -97,6 +134,7 @@ bool connect(const char* addr) { return hid().connect(addr); }
 void disconnect() { hid().disconnect(); }
 void forget(const char* addr) { hid().forget(addr); }
 bool takeConnectFailure(char* out, const size_t outLen) { return hid().takeConnectFailure(out, outLen); }
+bool takePairingPasskey(uint32_t& passkey) { return hid().takePairingPasskey(passkey); }
 uint8_t bondCount() { return hid().pairedCount(); }
 Peer bond(const uint8_t index) { return peerOf(hid().paired(index).addr, hid().paired(index).name); }
 uint8_t foundCount() { return hid().deviceCount(); }

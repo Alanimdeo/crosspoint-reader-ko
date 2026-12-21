@@ -19,6 +19,16 @@ RadioInputs reading(const Phase phase) {
   return in;
 }
 
+// A keyboard-entry screen: no book, no painted page, one chosen peer.
+RadioInputs typing(const Phase phase) {
+  RadioInputs in = reading(phase);
+  in.where = Where::TextEntry;
+  in.keyboardMode = kKeyboardAll;
+  in.pageShown = false;
+  in.bookIndexing = true;
+  return in;
+}
+
 struct Row {
   const char* name;
   RadioInputs in;
@@ -65,6 +75,62 @@ TEST(RadioVerdictTest, Table) {
        with(Phase::Idle,
             [](RadioInputs& i) {
               i.where = Where::PairingScreen;
+              i.storageBusy = true;
+            }),
+       Why::StorageBusy},
+      {"idle: text entry needs only a peer", typing(Phase::Idle), Why::Ok},
+      {"idle: text entry without a peer",
+       with(Phase::Idle,
+            [](RadioInputs& i) {
+              i.where = Where::TextEntry;
+              i.keyboardMode = kKeyboardAll;
+              i.hasBond = false;
+            }),
+       Why::NoBond},
+      // The page turner and the keyboard are independent: a disabled page turner no longer
+      // closes a text screen that the keyboard mode allows.
+      {"idle: text entry, page turner off, keyboard all",
+       with(Phase::Idle,
+            [](RadioInputs& i) {
+              i.enabled = false;
+              i.where = Where::TextEntry;
+              i.keyboardMode = kKeyboardAll;
+            }),
+       Why::Ok},
+      {"idle: text entry, keyboard off",
+       with(Phase::Idle,
+            [](RadioInputs& i) {
+              i.where = Where::TextEntry;
+              i.keyboardMode = kKeyboardOff;
+            }),
+       Why::Off},
+      {"idle: text entry, AI only but this is not the AI field",
+       with(Phase::Idle,
+            [](RadioInputs& i) {
+              i.where = Where::TextEntry;
+              i.keyboardMode = kKeyboardAi;
+              i.textEntryAi = false;
+            }),
+       Why::Off},
+      {"idle: text entry, AI only in the AI field",
+       with(Phase::Idle,
+            [](RadioInputs& i) {
+              i.where = Where::TextEntry;
+              i.keyboardMode = kKeyboardAi;
+              i.textEntryAi = true;
+            }),
+       Why::Ok},
+      {"idle: reader, page turner off, keyboard all stays off",
+       with(Phase::Idle,
+            [](RadioInputs& i) {
+              i.enabled = false;
+              i.keyboardMode = kKeyboardAll;
+            }),
+       Why::Off},
+      {"idle: text entry, card busy",
+       with(Phase::Idle,
+            [](RadioInputs& i) {
+              i.where = Where::TextEntry;
               i.storageBusy = true;
             }),
        Why::StorageBusy},
@@ -127,6 +193,22 @@ TEST(RadioVerdictTest, Table) {
       {"running: heap never stops it", with(Phase::Running, [](RadioInputs& i) { i.heap = {0, 0}; }), Why::Ok},
       {"running: outside the book it stays", with(Phase::Running, [](RadioInputs& i) { i.where = Where::Elsewhere; }),
        Why::Ok},
+      {"running: settings keeps a keyboard-only radio",
+       with(Phase::Running,
+            [](RadioInputs& i) {
+              i.enabled = false;
+              i.keyboardMode = kKeyboardAll;
+              i.where = Where::Elsewhere;
+            }),
+       Why::Ok},
+      {"running: reader with keyboard only still stops",
+       with(Phase::Running,
+            [](RadioInputs& i) {
+              i.enabled = false;
+              i.keyboardMode = kKeyboardAll;
+              i.where = Where::Reader;
+            }),
+       Why::Off},
       {"running: idle just under the limit", with(Phase::Running, [](RadioInputs& i) { i.idleMs = 29999; }), Why::Ok},
       {"running: idle at the limit", with(Phase::Running, [](RadioInputs& i) { i.idleMs = 30000; }), Why::IdleNoLink},
       {"running: connection activity passes the idle limit",
@@ -138,6 +220,41 @@ TEST(RadioVerdictTest, Table) {
        Why::Ok},
       {"running: idle long past", with(Phase::Running, [](RadioInputs& i) { i.idleMs = kIdleOffMs * 3; }),
        Why::IdleNoLink},
+      {"running: typing with a link stays",
+       with(Phase::Running,
+            [](RadioInputs& i) {
+              i.where = Where::TextEntry;
+              i.keyboardMode = kKeyboardAll;
+              i.linked = true;
+              i.idleMs = kIdleOffMs * 3;
+            }),
+       Why::Ok},
+      // No keyboard linked: the usual idle stop applies, so an open field cannot hold the
+      // radio and the CPU at full speed while the user walks away.
+      {"running: typing without a link idles off",
+       with(Phase::Running,
+            [](RadioInputs& i) {
+              i.where = Where::TextEntry;
+              i.keyboardMode = kKeyboardAll;
+              i.linked = false;
+              i.idleMs = kIdleOffMs;
+            }),
+       Why::IdleNoLink},
+      {"running: text entry with the keyboard off stops",
+       with(Phase::Running,
+            [](RadioInputs& i) {
+              i.where = Where::TextEntry;
+              i.keyboardMode = kKeyboardOff;
+            }),
+       Why::Off},
+      {"running: AI-only text outside the AI field stops",
+       with(Phase::Running,
+            [](RadioInputs& i) {
+              i.where = Where::TextEntry;
+              i.keyboardMode = kKeyboardAi;
+              i.textEntryAi = false;
+            }),
+       Why::Off},
       {"running: a linked remote is never idle",
        with(Phase::Running,
             [](RadioInputs& i) {

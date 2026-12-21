@@ -82,7 +82,17 @@ struct RadioInputs {
   Heap heap;
   bool connectionBusy = false;
   bool hasBond = false;  // a remote has been chosen (Config::peerAddr): a book or Home starts the radio only for one
+  uint8_t keyboardMode = kKeyboardOff;  // Config::keyboard
+  bool textEntryAi = false;             // the text screen is the Ask AI question or a note
 };
+
+// The keyboard modes: all text fields, only the writing fields (Ask AI and notes), or nothing.
+constexpr bool keyboardWanted(const RadioInputs& in) {
+  return in.keyboardMode == kKeyboardAll || (in.keyboardMode == kKeyboardAi && in.textEntryAi);
+}
+
+// Pairing needs either feature switched on; the mode's field scope does not apply yet.
+constexpr bool anyInputEnabled(const RadioInputs& in) { return in.enabled || in.keyboardMode != kKeyboardOff; }
 
 // The ONE answer to "may the radio be on now". Everything that starts, keeps or stops the
 // radio asks here.
@@ -90,10 +100,18 @@ constexpr Why radioVerdict(const RadioInputs& in, const Profile& profile = activ
   const bool stackFits = in.heap.freeBytes >= profile.startFreeBytes && in.heap.largestBlock >= profile.minimumLargest;
   switch (in.phase) {
     case Phase::Idle:
-      if (!in.enabled) return Why::Off;
       if (in.storageBusy) return Why::StorageBusy;
-      // Pairing is the user asking for the radio now: the book's conditions do not apply.
-      if (in.where == Where::PairingScreen) return Why::Ok;
+      // Pairing is the user asking for the radio now: the book's conditions do not apply,
+      // but at least one feature must be switched on.
+      if (in.where == Where::PairingScreen) return anyInputEnabled(in) ? Why::Ok : Why::Off;
+      // A text-entry screen needs the keyboard, not a book: one chosen peer is enough, and a
+      // chapter build in the background cannot starve it. The keyboard mode decides whether
+      // this particular field may start the radio.
+      if (in.where == Where::TextEntry) {
+        if (!keyboardWanted(in)) return Why::Off;
+        return in.hasBond ? Why::Ok : Why::NoBond;
+      }
+      if (!in.enabled) return Why::Off;
       // S3: the stack goes in at Home, whose heap is whole, and the book inherits it.
       if (in.where == Where::Home) {
         if (profile.homeStartLargest == 0 || !in.hasBond) return Why::NotReading;
@@ -130,8 +148,16 @@ constexpr Why radioVerdict(const RadioInputs& in, const Profile& profile = activ
       // found the bytes, so a stack that leaves no whole block behind split the heap: in pieces.
       return in.heap.largestBlock >= profile.minimumLargest ? Why::Ok : Why::HeapInPieces;
     case Phase::Running:
-      if (!in.enabled) return Why::Off;
       if (in.storageBusy) return Why::StorageBusy;
+      // The page turner owns the reader/Home radio; a text screen owns the keyboard mode.
+      // Elsewhere (the settings/pairing screen) may keep either feature's radio alive.
+      if (in.where == Where::TextEntry) {
+        if (!keyboardWanted(in)) return Why::Off;
+      } else if (in.where == Where::Reader || in.where == Where::Home) {
+        if (!in.enabled) return Why::Off;
+      } else if (!anyInputEnabled(in)) {
+        return Why::Off;
+      }
       // A linked remote is never idle: it sits quiet between two presses for a long time.
       if (!in.linked && !in.connectionBusy && in.idleMs >= kIdleOffMs) return Why::IdleNoLink;
       return Why::Ok;

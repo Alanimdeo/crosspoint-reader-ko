@@ -50,6 +50,14 @@ class Activity {
   virtual bool requiresExclusiveStorageLoop() const { return false; }
   virtual bool isReaderActivity() const { return false; }
   virtual bool acceptsRemoteInput() const { return false; }
+  // This screen takes typed text from a BLE keyboard. main.cpp reports Where::TextEntry while
+  // it is in front; the screen drains the keys itself (bleturner::popTextKey).
+  virtual bool acceptsTextInput() const { return false; }
+  // That text screen is a writing field (the Ask AI question or a note), which the narrow
+  // Bluetooth keyboard mode allows.
+  virtual bool isAiTextEntry() const { return false; }
+  // The Bluetooth settings screen: its radio belongs to pairing, not to a reading/book rule.
+  virtual bool isBluetoothSettings() const { return false; }
   // Returns true when the activity schedules its own forced refresh.
   virtual bool handleForcedRefresh() { return false; }
   virtual bool isHomeActivity() const { return false; }

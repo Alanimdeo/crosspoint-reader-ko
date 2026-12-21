@@ -60,17 +60,19 @@ TEST(BleConfigJsonTest, ADeviceFileLoadsAsItIsAndWritesBackTheSameKeys) {
   EXPECT_STREQ(c.peerName, "Free3-R");
   EXPECT_EQ(c.prevKeyUsage, 1);
   EXPECT_EQ(c.nextKeyUsage, 2);
+  EXPECT_EQ(c.keyboard, kKeyboardAll) << "an enabled page turner from before the key keeps the keyboard in all fields";
   EXPECT_EQ(c.remoteCount, 0) << "no table saved: the built-in one for Free3 applies";
 
   JsonDocument out;
   writeJson(c, out);
   EXPECT_EQ(out["blePageTurnerEnabled"].as<int>(), 1);
+  EXPECT_EQ(out["bleKeyboardMode"].as<int>(), kKeyboardAll);
   EXPECT_STREQ(out["blePeerAddr"].as<const char*>(), "7d:de:5c:bd:ae:ca");
   EXPECT_STREQ(out["blePeerName"].as<const char*>(), "Free3-R");
   EXPECT_EQ(out["blePrevKeyUsage"].as<int>(), 1);
   EXPECT_EQ(out["bleNextKeyUsage"].as<int>(), 2);
   EXPECT_TRUE(out["bleRemotes"].isNull()) << "no table, no key";
-  EXPECT_EQ(out.size(), 6u);
+  EXPECT_EQ(out.size(), 7u);
 }
 
 TEST(BleConfigJsonTest, AFileFromBeforeThePageTurnerKeepsTheDefaultsAndAsksForASave) {
@@ -81,8 +83,38 @@ TEST(BleConfigJsonTest, AFileFromBeforeThePageTurnerKeepsTheDefaultsAndAsksForAS
   c.remoteCount = 2;
   EXPECT_FALSE(readJson(c, file.as<JsonVariantConst>()));
   EXPECT_EQ(c.enabled, 0);
+  EXPECT_EQ(c.keyboard, kKeyboardOff);
   EXPECT_STREQ(c.peerAddr, "");
   EXPECT_EQ(c.remoteCount, 0);
+}
+
+TEST(BleConfigJsonTest, KeyboardModeRoundTripsAndOldFilesGetTheOldBehavior) {
+  for (const uint8_t mode : {kKeyboardOff, kKeyboardAi, kKeyboardAll}) {
+    Config original;
+    original.enabled = 1;
+    original.keyboard = mode;
+    JsonDocument file;
+    writeJson(original, file);
+    EXPECT_EQ(file["bleKeyboardMode"].as<uint8_t>(), mode);
+    Config loaded;
+    loaded.keyboard = static_cast<uint8_t>((mode + 1) % 3);
+    ASSERT_TRUE(readJson(loaded, file.as<JsonVariantConst>()));
+    EXPECT_EQ(loaded.keyboard, mode);
+  }
+
+  // A page-turner file from before this key keeps the keyboard in every text field.
+  JsonDocument enabledOnly;
+  ASSERT_FALSE(deserializeJson(enabledOnly, R"({"blePageTurnerEnabled":1})"));
+  Config fromBefore;
+  ASSERT_TRUE(readJson(fromBefore, enabledOnly.as<JsonVariantConst>()));
+  EXPECT_EQ(fromBefore.keyboard, kKeyboardAll);
+
+  // Out of range falls back to off rather than an undefined mode.
+  JsonDocument garbage;
+  ASSERT_FALSE(deserializeJson(garbage, R"({"blePageTurnerEnabled":1,"bleKeyboardMode":9})"));
+  Config clamped;
+  readJson(clamped, garbage.as<JsonVariantConst>());
+  EXPECT_EQ(clamped.keyboard, kKeyboardOff);
 }
 
 TEST(BleConfigJsonTest, FourRemotesRoundTripThroughTheSettingsFile) {

@@ -16,27 +16,31 @@ enum class InputType { Text, Password, Url };
 // Text entry on the FreeInkUI keyboard component: the SDK layout tables and
 // keyboard() do the key rendering and hit-rect registration, InteractionBuffer
 // routes taps/long-presses, and this activity owns the text field, cursor
-// editing, and the URL snippet layouts.
+// editing, and the URL snippet layouts. NoteEditorActivity derives from it and
+// replaces the one-line field with a multi-line one.
 class KeyboardEntryActivity : public Activity {
  public:
   explicit KeyboardEntryActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
                                  std::string title = "Enter Text", std::string initialText = "",
                                  const size_t maxLength = 0, InputType inputType = InputType::Text,
-                                 const bool preferLatin = false)
+                                 const bool preferLatin = false, const bool aiQuestion = false)
       : Activity("KeyboardEntry", renderer, mappedInput),
         title(std::move(title)),
         text(std::move(initialText)),
         maxLength(maxLength),
         inputType(inputType),
-        preferLatin(preferLatin) {}
+        preferLatin(preferLatin),
+        aiQuestion(aiQuestion) {}
 
   void onEnter() override;
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
   bool preventAutoSleep() override { return true; }
+  bool acceptsTextInput() const override { return true; }
+  bool isAiTextEntry() const override { return aiQuestion; }
 
- private:
+ protected:
   std::string title;
   std::string text;
   size_t maxLength;
@@ -44,6 +48,8 @@ class KeyboardEntryActivity : public Activity {
   // Password-style fields start on the Latin layer even when the Korean UI
   // would otherwise open the Korean layer; 한/영 still switches to Korean.
   bool preferLatin = false;
+  // The Ask AI question field: a keyboard in "AI and notes" mode may start the radio for it.
+  bool aiQuestion = false;
   bool passwordVisible = false;
 
   ButtonNavigator buttonNavigator;
@@ -120,9 +126,35 @@ class KeyboardEntryActivity : public Activity {
   bool hintVisible = false;
   unsigned long hintShowTime = 0;
 
+  // A Bluetooth keyboard (lib/BlePageTurner) types into the same field as the on-screen keys.
+  // closing is set once a typed Enter or Escape finished the screen: later keys are ignored.
+  bool closing = false;
+  // Returns true when a typed key changed the screen.
+  bool applyRemoteKeys();
+  bool applyRemoteKey(char ch, uint8_t keycode, uint8_t mods, uint8_t special);
+  bool moveCursorBy(int direction);
+
   void onComplete(std::string text);
-  void onCancel();
-  bool cursorPositionFromPoint(int x, int y, size_t& position) const;
+
+  // --- field hooks: what a multi-line field does differently -------------------
+  // The on-screen OK key and a typed Enter. Returns true when the screen needs a repaint.
+  virtual bool onEnterKey();
+  // Back and a typed Escape.
+  virtual void onCancel();
+  // A hold on the on-screen DEL key.
+  virtual void clearField();
+  // Typed Up/Down (one line) and PageUp/PageDown (`page`): nothing to do in a one-line field.
+  virtual bool moveCursorLines(int direction, bool page) { return false; }
+  virtual size_t homePosition() const { return 0; }
+  virtual size_t endPosition() const { return text.length(); }
+  virtual const char* enterKeyLabel() const;
+  virtual bool cursorPositionFromPoint(int x, int y, size_t& position) const;
+
+  void drawField();
+  // Draws the keys and publishes their hit rects.
+  void drawKeyboard();
+  void drawHints();
+
   std::string displayTextForCurrentState() const;
   // Advance of s[start, end) measured in place by temporarily null-terminating
   // at `end` — avoids a substr temporary per measurement.

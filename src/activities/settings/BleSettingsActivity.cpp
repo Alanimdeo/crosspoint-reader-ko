@@ -15,7 +15,23 @@
 namespace fui = freeink::ui;
 
 namespace {
-enum class MenuAction : int16_t { Enable, Scan, Paired, Mapping };
+enum class MenuAction : int16_t { Enable, Keyboard, Scan, Paired, Mapping };
+
+// Either the page turner or the keyboard wants the radio; the settings screen starts it for
+// pairing, and the reader/text policies decide where it actually runs.
+bool anyModeEnabled() { return bleturner::anyFeatureEnabled(SETTINGS.ble); }
+
+// The three keyboard modes, in the order the row cycles them.
+const char* keyboardModeLabel(const uint8_t mode) {
+  switch (mode) {
+    case bleturner::kKeyboardAi:
+      return tr(STR_BT_KEYBOARD_AI);
+    case bleturner::kKeyboardAll:
+      return tr(STR_BT_KEYBOARD_ALL);
+    default:
+      return tr(STR_BT_KEYBOARD_OFF);
+  }
+}
 constexpr bleturner::Action MAP_ACTIONS[] = {bleturner::Action::NextPage,    bleturner::Action::PrevPage,
                                              bleturner::Action::NextChapter, bleturner::Action::PrevChapter,
                                              bleturner::Action::Confirm,     bleturner::Action::Back,
@@ -32,7 +48,8 @@ void BleSettingsActivity::onEnter() {
   UiListActivity::onEnter();
   radioVisit = activityManager.visit();
   // A saved opt-in brings the radio up here, so scanning and pairing work at once.
-  if (SETTINGS.ble.enabled) bleturner::switchOn();
+  if (anyModeEnabled()) bleturner::switchOn();
+  pairingPasskeyValid = false;
   refresh();
   requestUpdate();
 }
@@ -42,7 +59,7 @@ void BleSettingsActivity::loop() {
   const uint32_t currentVisit = activityManager.visit();
   if (radioVisit != currentVisit) {
     radioVisit = currentVisit;
-    if (SETTINGS.ble.enabled) bleturner::switchOn();
+    if (anyModeEnabled()) bleturner::switchOn();
   }
   // Holding Confirm on an action clears it (touch: a long press on the row, onRowLongPress).
   if (view == View::Mapping && mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, CLEAR_HOLD_MS)) {
@@ -52,9 +69,24 @@ void BleSettingsActivity::loop() {
   if (millis() - lastPollMs < 250) return;
   lastPollMs = millis();
   // A remote being paired that links becomes the chosen one: save it.
-  if (SETTINGS.ble.enabled && bleturner::service()) SETTINGS.saveToFile();
+  if (anyModeEnabled() && bleturner::service()) SETTINGS.saveToFile();
+  // Keyboards may ask the host to show a code during pairing. The SDK's one-shot can also
+  // arrive after the attempt ended, so keep it only while the link attempt is live.
+  const auto bt = bleturner::status();
+  uint32_t passkey = 0;
+  bool passkeyChanged = false;
+  if (bleturner::takePairingPasskey(passkey) && bt.connecting) {
+    pairingPasskey = passkey;
+    pairingPasskeyValid = true;
+    passkeyChanged = true;
+  }
+  if (pairingPasskeyValid && !bt.connecting) {
+    pairingPasskeyValid = false;
+    passkeyChanged = true;
+  }
   if (learnAction != bleturner::Action::None) stepLearning();
-  if (signature() == shownSignature) return;  // an e-ink repaint only when something changed
+  // A new code keeps the signature's single "valid" bit set: repaint on the change itself.
+  if (!passkeyChanged && signature() == shownSignature) return;
   refresh();
   requestUpdate();
 }
@@ -62,7 +94,7 @@ void BleSettingsActivity::loop() {
 const char* BleSettingsActivity::headerTitle() const {
   switch (view) {
     case View::Menu:
-      return tr(STR_BT_PAGE_TURNER);
+      return tr(STR_BT_SETTINGS_TITLE);
     case View::Scan:
       return tr(STR_BT_SCAN);
     case View::Paired:
@@ -70,7 +102,7 @@ const char* BleSettingsActivity::headerTitle() const {
     case View::Mapping:
       return tr(STR_BT_MAP_BUTTONS);
   }
-  return tr(STR_BT_PAGE_TURNER);
+  return tr(STR_BT_SETTINGS_TITLE);
 }
 
 void BleSettingsActivity::showView(const View target) {
@@ -105,18 +137,27 @@ uint32_t BleSettingsActivity::signature() const {
   const auto st = bleturner::status();
   return (st.running ? 1u : 0u) | (st.scanning ? 2u : 0u) | (st.connected ? 4u : 0u) | (st.connecting ? 8u : 0u) |
          (st.stopping ? 16u : 0u) | (SETTINGS.ble.enabled ? 32u : 0u) | (st.starting ? 64u : 0u) |
-         static_cast<uint32_t>(bleturner::bondCount()) << 8 | static_cast<uint32_t>(bleturner::foundCount()) << 16;
+         (pairingPasskeyValid ? 128u : 0u) | static_cast<uint32_t>(bleturner::bondCount()) << 8 |
+         static_cast<uint32_t>(bleturner::foundCount()) << 16 |
+         (static_cast<uint32_t>(SETTINGS.ble.keyboard) & 0x3u) << 24;
 }
 
 void BleSettingsActivity::refresh() {
   RenderLock lock(*this);
-  shownSignature = signature();
   const auto st = bleturner::status();
+  // A code belongs to a live attempt. Clear it before the status branches, so the stored
+  // signature below describes what is actually rendered.
+  if (!st.connecting) pairingPasskeyValid = false;
   char failure[48];
-  if (!SETTINGS.ble.enabled || st.stopping) {
+  char passkey[40];
+  if (!anyModeEnabled() || st.stopping) {
     status = tr(STR_STATE_OFF);
   } else if (bleturner::takeConnectFailure(failure, sizeof(failure))) {
+    pairingPasskeyValid = false;
     status = failure;
+  } else if (pairingPasskeyValid) {
+    snprintf(passkey, sizeof(passkey), tr(STR_BT_PASSKEY), static_cast<unsigned>(pairingPasskey));
+    status = passkey;
   } else if (!st.running && st.starting) {
     status = tr(STR_BT_STARTING);
   } else if (!st.running) {
@@ -156,6 +197,9 @@ void BleSettingsActivity::refresh() {
       enable.subtitle = status.c_str();
       enable.toggle = true;
       enable.toggleChecked = SETTINGS.ble.enabled != 0;
+      auto& keyboard = add(tr(STR_BT_KEYBOARD), static_cast<int16_t>(MenuAction::Keyboard));
+      keyboard.value = keyboardModeLabel(SETTINGS.ble.keyboard);
+      if (SETTINGS.ble.keyboard == bleturner::kKeyboardAi) keyboard.subtitle = tr(STR_BT_KEYBOARD_AI_HINT);
       add(tr(STR_BT_SCAN), static_cast<int16_t>(MenuAction::Scan), st.running);
       add(tr(STR_BT_PAIRED_REMOTES), static_cast<int16_t>(MenuAction::Paired), st.running);
       auto& mapping = add(tr(STR_BT_MAP_BUTTONS), static_cast<int16_t>(MenuAction::Mapping), st.connected);
@@ -201,6 +245,7 @@ void BleSettingsActivity::refresh() {
     }
   }
   if (nav.selected >= static_cast<int>(rows.size())) nav.selected = static_cast<int>(rows.size()) - 1;
+  shownSignature = signature();
 }
 
 void BleSettingsActivity::activateIndex(const int index) {
@@ -212,12 +257,23 @@ void BleSettingsActivity::activateIndex(const int index) {
     case View::Menu:
       switch (static_cast<MenuAction>(code)) {
         case MenuAction::Enable:
+          pairingPasskeyValid = false;
           SETTINGS.ble.enabled = SETTINGS.ble.enabled ? 0 : 1;
-          if (SETTINGS.ble.enabled)
+          if (anyModeEnabled())
             bleturner::switchOn();
           else
             bleturner::switchOff();
           SETTINGS.saveToFile();
+          break;
+        case MenuAction::Keyboard:
+          pairingPasskeyValid = false;
+          SETTINGS.ble.keyboard = static_cast<uint8_t>((SETTINGS.ble.keyboard + 1) % 3);
+          if (anyModeEnabled())
+            bleturner::switchOn();
+          else
+            bleturner::switchOff();
+          SETTINGS.saveToFile();
+          requestUpdate();
           break;
         case MenuAction::Scan:
           bleturner::scan(SCAN_MS);
@@ -238,6 +294,7 @@ void BleSettingsActivity::activateIndex(const int index) {
         const auto peer = bleturner::found(static_cast<uint8_t>(code));
         const std::string addr = peer.addr;
         const std::string name = peer.name;
+        pairingPasskeyValid = false;
         bleturner::scan(0);
         bleturner::pair(addr.c_str(), name.c_str());
         showView(View::Menu);

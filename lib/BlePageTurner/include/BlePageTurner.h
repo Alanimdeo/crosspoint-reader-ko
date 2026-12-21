@@ -6,7 +6,8 @@
 
 #include "BleKeyBinding.h"
 
-// Bluetooth page turner: a BLE remote turns the pages of the book in front.
+// Bluetooth page turner: a BLE remote turns the pages of the book in front. A BLE keyboard
+// uses the same radio and bonds; a text-entry screen drains its decoded keys (popTextKey).
 //
 // The host hands the module a Host (what the module may ask of it) and the saved Config
 // once, then calls tick() once per main-loop pass and reports the events below. The module
@@ -32,10 +33,18 @@ struct Heap {
   size_t largestBlock;
 };
 
+// How far the keyboard is enabled. The page turner has its own switch: these modes only
+// decide whether a text-entry screen may start the radio.
+inline constexpr uint8_t kKeyboardOff = 0;
+inline constexpr uint8_t kKeyboardAi = 1;
+inline constexpr uint8_t kKeyboardAll = 2;
+
 // The saved settings. ConfigJson reads and writes them under the keys blePageTurnerEnabled,
-// blePick, blePeerAddr, blePeerName, blePrevKeyUsage, bleNextKeyUsage and bleRemotes.
+// bleKeyboardMode, blePick, blePeerAddr, blePeerName, blePrevKeyUsage, bleNextKeyUsage and
+// bleRemotes.
 struct Config {
   uint8_t enabled = 0;
+  uint8_t keyboard = kKeyboardOff;
   uint8_t pick = 1;  // 1: the first remote to come up; 0: the chosen remote first
   char peerAddr[18] = "";
   char peerName[32] = "";
@@ -45,6 +54,36 @@ struct Config {
   // Per-remote button tables (BleKeyBinding.h).
   RemoteTable remotes[kMaxRemotes] = {};
   uint8_t remoteCount = 0;
+};
+
+// Either feature wants the radio (pairing/scan); the per-screen verdicts choose where it runs.
+constexpr bool anyFeatureEnabled(const Config& config) {
+  return config.enabled != 0 || config.keyboard != kKeyboardOff;
+}
+
+// A decoded key from a BLE keyboard on a text-entry screen. `ch` already has Shift applied
+// (the SDK translates the US HID usages); `special` is a non-printing key.
+enum class SpecialKey : uint8_t {
+  None = 0,
+  Enter,
+  Backspace,
+  Tab,
+  Escape,
+  Delete,
+  Left,
+  Right,
+  Up,
+  Down,
+  Home,
+  End,
+  PageUp,
+  PageDown,
+};
+struct TextKey {
+  char ch = 0;
+  uint8_t keycode = 0;
+  uint8_t mods = 0;
+  SpecialKey special = SpecialKey::None;
 };
 
 // HID usages of the decoded key path. Keyboard page (0x07): Left 0x50, Right 0x4F, Page Up
@@ -130,8 +169,9 @@ struct Host {
 };
 
 // Home is the first screen after boot with its first frame up; only a build with the S3 profile
-// (RadioPolicy.h) lets the radio start there.
-enum class Where : uint8_t { Elsewhere, Reader, PairingScreen, Home };
+// (RadioPolicy.h) lets the radio start there. TextEntry is a keyboard-entry screen: its keys are
+// typed into the field, so the radio is up while it is in front.
+enum class Where : uint8_t { Elsewhere, Reader, PairingScreen, Home, TextEntry };
 
 // Host -> module, once per main-loop pass.
 struct Scene {
@@ -139,6 +179,7 @@ struct Scene {
   // Changes whenever the screen in front changes (a new visit of the book).
   uint32_t visit;
   bool pageShown;     // the book in front has painted its page
+  bool textEntryAi;   // the text-entry screen is the Ask AI question or a note
   bool bookIndexing;  // the book still builds its index in the background
   bool storageBusy;   // USB drive or file transfer owns the card
   bool wifiOn;
@@ -229,6 +270,9 @@ uint8_t foundCount();
 Peer found(uint8_t index);
 Peer linked();
 bool takeConnectFailure(char* out, size_t outLen);
+// A six-digit code the peer asks the host to display during pairing (host-display passkey).
+// One-shot: the pairing screen polls it and shows the code while that attempt is connecting.
+bool takePairingPasskey(uint32_t& passkey);
 
 // One raw edge of the linked remote. Key events are drained on the way: while the settings
 // screen is open the remote's input belongs to it.
@@ -239,6 +283,10 @@ struct Event {
   bool wasRest;  // a release showing the press was the remote's rest frame
 };
 bool pollEvent(Event& event);
+
+// One key from the linked BLE keyboard while a text-entry screen is in front (Where::TextEntry).
+// That screen drains the ring itself; tick() leaves the keys for it. Main loop.
+bool popTextKey(TextKey& out);
 
 // Measurement builds only. The host defines BLE_PAGE_TURNER_PROBE for the injection hook and the
 // radio's heap log lines, BLE_PAGE_TURNER_STACK_PROBE for the start task's stack figure.

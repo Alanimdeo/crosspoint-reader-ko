@@ -6,11 +6,11 @@
 
 #include "BlePageTurner.h"
 
-// The page turner's settings in the host's settings.json, under the keys blePageTurnerEnabled,
-// blePick, blePeerAddr, blePeerName, blePrevKeyUsage, bleNextKeyUsage and bleRemotes (an array of at
-// most 4 {addr, binds[<= 8]}). Files written before these keys load unchanged. Inline: the
-// host's own settings code is the one caller, and compiled there the JSON helpers inline as
-// they did before this moved into the module.
+// The Bluetooth settings in the host's settings.json, under the keys blePageTurnerEnabled,
+// bleKeyboardMode, blePick, blePeerAddr, blePeerName, blePrevKeyUsage, bleNextKeyUsage and
+// bleRemotes (an array of at most 4 {addr, binds[<= 8]}). Files written before these keys load
+// unchanged. Inline: the host's own settings code is the one caller, and compiled there the
+// JSON helpers inline as they did before this moved into the module.
 namespace bleturner {
 namespace detail {
 inline void copyField(char* dest, const char* src, const size_t maxLen) {
@@ -21,6 +21,7 @@ inline void copyField(char* dest, const char* src, const size_t maxLen) {
 
 inline void writeJson(const Config& config, JsonDocument& doc) {
   doc["blePageTurnerEnabled"] = config.enabled;
+  doc["bleKeyboardMode"] = config.keyboard;
   doc["blePick"] = config.pick == 0 ? 0 : 1;
   doc["blePeerAddr"] = config.peerAddr;
   doc["blePeerName"] = config.peerName;
@@ -46,6 +47,10 @@ inline bool readJson(Config& config, JsonVariantConst doc) {
   // A file without the keys means nobody used the page turner: the defaults stay (off, no
   // remote, nothing learned).
   config.enabled = (doc["blePageTurnerEnabled"] | uint8_t{0}) ? 1 : 0;
+  // The keyboard arrived after the page turner. An enabled page turner from before the key
+  // keeps the keyboard in every text field (the behavior it had); a disabled one stays off.
+  config.keyboard = doc["bleKeyboardMode"] | (config.enabled ? kKeyboardAll : kKeyboardOff);
+  if (config.keyboard > kKeyboardAll) config.keyboard = kKeyboardOff;
   config.pick = doc["blePick"].is<uint8_t>() && doc["blePick"].as<uint8_t>() == 0 ? 0 : 1;
   detail::copyField(config.peerAddr, doc["blePeerAddr"] | "", sizeof(config.peerAddr));
   detail::copyField(config.peerName, doc["blePeerName"] | "", sizeof(config.peerName));
