@@ -40,3 +40,7 @@ sdkconfig.x4pro
 # Local debug screenshots pulled off the device
 screens-temp/
 flake.*
+
+# Personal firmware upload helpers (not for commit)
+/scripts/upload_firmware.py
+/scripts/upload_firmware_phone.sh
