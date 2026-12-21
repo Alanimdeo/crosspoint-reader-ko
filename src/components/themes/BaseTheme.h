@@ -148,7 +148,7 @@ enum UIIcon {
   Bookmark,
   Usb,
   Blocks,
-  Ai
+  Tools
 };
 
 // Default theme implementation (Classic Theme)
