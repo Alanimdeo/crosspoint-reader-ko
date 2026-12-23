@@ -40,6 +40,7 @@
 #include "OpdsServerStore.h"
 #include "OpdsTokenStore.h"
 #include "RecentBooksStore.h"
+#include "SleepClockHandoff.h"
 #include "WifiCredentialStore.h"
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
@@ -848,10 +849,13 @@ void setup() {
                                 !gpio.rawInputActive();
   if (timerWakeReentry) {
     LOG_DBG("MAIN", "Timer wake (clock sleep screen), repainting");
-    setupDisplayAndFonts(/*seamless=*/true, /*minimal=*/true);
+    // A saved frame lets the repaint rebuild the previous minute as the
+    // controller baseline; otherwise begin() must resync the panel.
+    setupDisplayAndFonts(/*seamless=*/hasSavedSleepClockFrame(), /*minimal=*/true);
     enterDeepSleep(false, /*quietRepaint=*/true);
     return;
   }
+  clearSavedSleepClockFrame();
 
   RECENT_BOOKS.loadFromFile();
   KOREADER_STORE.loadFromFile();

@@ -28,6 +28,7 @@
 
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
+#include "SleepClockHandoff.h"
 #include "SleepImageSelectionStore.h"
 #include "activities/reader/ReaderUtils.h"
 #include "components/UITheme.h"
@@ -691,6 +692,10 @@ void releaseSdFontCachesForDecode(const GfxRenderer& renderer) {
 void SleepActivity::onEnter() {
   Activity::onEnter();
 
+  if (SETTINGS.sleepScreen != CrossPointSettings::SLEEP_SCREEN_MODE::CLOCK) {
+    clearSavedSleepClockFrame();
+  }
+
   const bool renderQuickResume =
       SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::QUICK_RESUME ||
       (fromTimeout &&
@@ -1186,37 +1191,24 @@ static constexpr int CLOCK_INK_BELOW = 2;    // digit ink below baseline
 static constexpr int DATE_INK_ABOVE = 34;    // date ink above baseline
 static constexpr int DATE_INK_BELOW = 3;     // date ink below baseline
 
-void SleepActivity::renderClockSleepScreen() const {
+namespace {
+void drawClockSleepFrame(GfxRenderer& renderer, const SleepClockFrame& frame) {
   const int pageWidth = renderer.getScreenWidth();
   const int pageHeight = renderer.getScreenHeight();
-
-  if (!quietRepaint) {
-    renderer.clearScreen();
-  }
-
-  uint16_t year = 0;
-  uint8_t month = 0, day = 0, hour = 0, minute = 0, second = 0, weekday = 0;
-  const bool haveDateTime = halClock.getDateTime(year, month, day, hour, minute, second, weekday);
-
-  if (!haveDateTime) {
-    // Fall back to a simple message when the RTC is absent/unreadable.
-    renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2, tr(STR_SLEEP_CLOCK_NO_RTC));
-    renderer.displayBuffer(HalDisplay::HALF_REFRESH);
-    return;
-  }
+  renderer.clearScreen();
 
   // HalClock::getDateTime() returns local wall-clock fields under the active
   // timezone rule (timezones::applyToClock), so no manual offset is applied here.
   char hourBuf[3], minBuf[3];
-  snprintf(hourBuf, sizeof(hourBuf), "%02d", hour);
-  snprintf(minBuf, sizeof(minBuf), "%02d", minute);
+  snprintf(hourBuf, sizeof(hourBuf), "%02d", frame.hour);
+  snprintf(minBuf, sizeof(minBuf), "%02d", frame.minute);
 
   static const StrId weekdayIds[7] = {
       StrId::STR_WEEKDAY_SUNDAY,   StrId::STR_WEEKDAY_MONDAY, StrId::STR_WEEKDAY_TUESDAY, StrId::STR_WEEKDAY_WEDNESDAY,
       StrId::STR_WEEKDAY_THURSDAY, StrId::STR_WEEKDAY_FRIDAY, StrId::STR_WEEKDAY_SATURDAY};
-  const char* weekdayName = weekday < 7 ? I18N.get(weekdayIds[weekday]) : "";
+  const char* weekdayName = frame.weekday < 7 ? I18N.get(weekdayIds[frame.weekday]) : "";
   char dateBuf[64];
-  snprintf(dateBuf, sizeof(dateBuf), tr(STR_SLEEP_CLOCK_DATE), year % 10000, month, day, weekdayName);
+  snprintf(dateBuf, sizeof(dateBuf), tr(STR_SLEEP_CLOCK_DATE), frame.year % 10000, frame.month, frame.day, weekdayName);
 
   // Two-line clock: HH on top, a rule, MM below, then the date. drawText()
   // puts the BASELINE at its y argument; digit ink spans [y-152, y+2] and the
@@ -1246,23 +1238,53 @@ void SleepActivity::renderClockSleepScreen() const {
   const int ruleW = std::max(hhW, mmW);
   const int xRule = (pageWidth - ruleW) / 2;
 
-  if (quietRepaint) {
-    // Partial repaint on timer wakes: erase only the regions that can have
-    // changed (the two digit lines, the rule, and the date line).
-    renderer.fillRect(xHH, bHH - CLOCK_INK_ABOVE, hhW, CLOCK_INK_ABOVE + CLOCK_INK_BELOW, false);
-    renderer.fillRect(xMM, bMM - CLOCK_INK_ABOVE, mmW, CLOCK_INK_ABOVE + CLOCK_INK_BELOW, false);
-    renderer.fillRect(xRule, yRule, ruleW, 4, false);
-    // Full-width so a date rollover at midnight (wider new string) can't leave
-    // stale pixels outside the freshly-drawn width.
-    renderer.fillRect(0, bDate - DATE_INK_ABOVE, pageWidth, DATE_INK_ABOVE + DATE_INK_BELOW, false);
-  }
-
   renderer.drawText(SLEEP_CLOCK_FONT_ID, xHH, bHH, hourBuf);
   renderer.drawText(SLEEP_CLOCK_FONT_ID, xMM, bMM, minBuf);
 
   renderer.fillRect(xRule, yRule, ruleW, 4, true);
 
   renderer.drawText(SLEEP_CLOCK_DATE_FONT_ID, xDate, bDate, dateBuf);
+}
+}  // namespace
 
-  renderer.displayBuffer(quietRepaint ? HalDisplay::FAST_REFRESH : HalDisplay::HALF_REFRESH);
+void SleepActivity::renderClockSleepScreen() const {
+  const int pageHeight = renderer.getScreenHeight();
+
+  SleepClockFrame now{};
+  uint8_t second = 0;
+  const bool haveDateTime =
+      halClock.getDateTime(now.year, now.month, now.day, now.hour, now.minute, second, now.weekday);
+
+  if (!haveDateTime) {
+    // Fall back to a simple message when the RTC is absent/unreadable.
+    clearSavedSleepClockFrame();
+    renderer.clearScreen();
+    renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2, tr(STR_SLEEP_CLOCK_NO_RTC));
+    renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+    return;
+  }
+
+  if (quietRepaint) {
+    SleepClockFrame previous{};
+    if (loadSavedSleepClockFrame(previous)) {
+      // Rebuild the frame still on the glass and load it as the controller's
+      // previous-frame baseline; deep sleep reset that baseline to blank.
+      drawClockSleepFrame(renderer, previous);
+      // cleanupGrayscaleBuffers() is the shared baseline-seeding hook: with a
+      // live BW frame it only writes the controller's previous-frame plane.
+      renderer.cleanupGrayscaleWithFrameBuffer();
+      drawClockSleepFrame(renderer, now);
+      renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+    } else {
+      LOG_ERR("SLP", "Clock timer wake: missing previous frame; full repaint");
+      drawClockSleepFrame(renderer, now);
+      renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+    }
+    saveSleepClockFrame(now);
+    return;
+  }
+
+  drawClockSleepFrame(renderer, now);
+  renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+  saveSleepClockFrame(now);
 }
