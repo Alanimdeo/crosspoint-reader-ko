@@ -1,0 +1,11 @@
+{
+  "name": "AudioBridge",
+  "version": "0.1.0",
+  "description": "BLE GATT link from the X3 to the Pico 2 W audio bridge: discovery, flow control and compressed audio framing.",
+  "build": {
+    "srcDir": "src",
+    "includeDir": "include"
+  },
+  "frameworks": "*",
+  "platforms": "*"
+}

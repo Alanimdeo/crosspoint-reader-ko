@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "activities/ai/AiSessionActivity.h"
+#include "activities/audio/MusicActivity.h"
 #include "activities/notes/NoteListActivity.h"
 #include "components/UITheme.h"
 
@@ -28,6 +29,7 @@ struct Tool {
 constexpr Tool TOOLS[] = {
     {StrId::STR_ASK_AI, &create<AiSessionActivity>},
     {StrId::STR_NOTES, &create<NoteListActivity>},
+    {StrId::STR_MUSIC, &create<MusicActivity>},
 };
 }  // namespace
 
