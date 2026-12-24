@@ -1020,7 +1020,8 @@ void ParsedText::layoutCharacterWrap(const GfxRenderer& renderer, const int font
       // Also ensure spacing >= minSpacing after adding
       // (pageWidth - totalWordWidth - partialWidth) / gapCount >= minSpacing
       // partialWidth <= pageWidth - totalWordWidth - gapCount * minSpacing
-      int maxPartialWidth = pageWidth - totalWordWidth - gapCount * minSpacing;
+      // (minus the script pad appendToLine will add for a glued super/subscript)
+      int maxPartialWidth = pageWidth - totalWordWidth - gapCount * minSpacing - scriptPad(nextStyle, nextWantsGap);
 
       if (maxPartialWidth <= 0) break;  // Can't fit anything
 

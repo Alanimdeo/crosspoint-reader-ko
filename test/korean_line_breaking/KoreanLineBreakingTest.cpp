@@ -138,6 +138,35 @@ TEST(KoreanParagraphIndent, WordWrapIndentsFirstLine) {
   EXPECT_EQ(lines[1].xpos[0], 0);
 }
 
+TEST(KoreanLineBreaking, CharacterWrapPhase2CountsScriptPad) {
+  Hyphenator::setPreferredLanguage("ko");
+  // Glyphs are 8 px, the space 4 px, so minSpacing is 4 and the script pad is 2.
+  // At width 45 the glued superscript token cannot enter phase 1 (its first glyph
+  // exceeds the budget once the pad is counted), and phase 2 must apply the same
+  // pad: counting it leaves the whole superscript for line 2 instead of squeezing
+  // one glyph in with the gap below minSpacing.
+  GfxRenderer renderer;
+  BlockStyle style;
+  style.alignment = CssTextAlign::Justify;
+  ParsedText text(false, true, false, false, style, 0);
+  text.addWord("aa", EpdFontFamily::REGULAR);
+  text.addWord("bb", EpdFontFamily::REGULAR);
+  text.addWord("cc", EpdFontFamily::SUP, false, true, 0, 0, 0, true);
+  std::vector<Line> lines;
+  text.layoutAndExtractLines(renderer, 0, 45, [&](std::unique_ptr<TextBlock> block, auto) {
+    auto& line = lines.emplace_back();
+    for (uint16_t i = 0; i < block->wordCount(); ++i) {
+      line.words.emplace_back(block->wordText(i));
+      line.xpos.push_back(block->wordXpos(i));
+    }
+  });
+  ASSERT_GE(lines.size(), 2u);
+  EXPECT_EQ(lines[0].words, (std::vector<std::string>{"aa", "bb"}));
+  // One stretched gap takes all 13 px of spare width: 16 + 13 = 29.
+  EXPECT_EQ(lines[0].xpos, (std::vector<int16_t>{0, 29}));
+  EXPECT_EQ(lines[1].words, (std::vector<std::string>{"cc"}));
+}
+
 TEST(KoreanLineBreaking, MixedScriptsKeepBoundariesTouchingHangulTogether) {
   const auto lines = layout({"ab中가나國cd文"}, false, 300);
   const std::vector<std::vector<std::string>> expected{{"ab", "中가나國", "cd", "文"}};
