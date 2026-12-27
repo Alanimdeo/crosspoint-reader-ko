@@ -128,9 +128,12 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio, const bool wakeOnHeldButton,
     // Release any surviving pad hold first: hold_en survives deep sleep via
     // the SDK's deepSleep() (esp_sleep_config_gpio_isolate +
     // gpio_deep_sleep_hold_en), and a held pad silently ignores the drive.
+    // Exception: a timer wake (sleep-clock screen) needs the SoC alive in
+    // deep sleep, so keep the rail latched HIGH; cutting it here would power
+    // the chip off before the timer below is even armed.
     gpio_hold_dis(XTEINK_C3_GPIO13);
     gpio_set_direction(XTEINK_C3_GPIO13, GPIO_MODE_OUTPUT);
-    gpio_set_level(XTEINK_C3_GPIO13, 0);
+    gpio_set_level(XTEINK_C3_GPIO13, timerWakeMs > 0 ? 1 : 0);
     gpio_hold_en(XTEINK_C3_GPIO13);
   }
 #endif
@@ -164,6 +167,17 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio, const bool wakeOnHeldButton,
   // deep-sleep command while its rail is still up (enterDeepSleep() in main.cpp
   // guarantees that ordering).
   freeink::PowerManager::powerDownRailsForSleep();
+
+#if !SOC_PM_SUPPORT_EXT1_WAKEUP
+  if (timerWakeMs > 0 && gpio.isXteinkDevice()) {
+    // On X3 the SD enable above is the same GPIO13 battery latch; it was
+    // just held LOW. Re-assert it HIGH so the timer wake below can fire.
+    gpio_hold_dis(XTEINK_C3_GPIO13);
+    gpio_set_direction(XTEINK_C3_GPIO13, GPIO_MODE_OUTPUT);
+    gpio_set_level(XTEINK_C3_GPIO13, 1);
+    gpio_hold_en(XTEINK_C3_GPIO13);
+  }
+#endif
 
 #if FREEINK_DEVICE_PAPERMONO
   // Its power button is behind the M5PM1 PMIC rather than an ESP GPIO, so

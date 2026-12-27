@@ -54,6 +54,7 @@
 #include "util/ScreenshotUtil.h"
 #include "util/SlideSwitch.h"
 #include "util/Timezones.h"
+#include "util/WriteDebugLog.h"
 
 GfxRenderer renderer(display);
 MappedInputManager mappedInputManager(gpio, renderer);
@@ -637,11 +638,6 @@ void enterDeepSleep(bool fromTimeout = false, bool quietRepaint = false) {
   const bool wakeOnHeldButton = false;
 #endif
 
-  halTiltSensor.deepSleep();
-  display.deepSleep();
-  Storage.prepareForDeepSleep();
-  LOG_DBG("MAIN", "Entering deep sleep");
-
   // Clock sleep screen: wake just after the next minute boundary so the
   // displayed minute is freshly re-rendered each time. An RTC-less board keeps
   // the static clock screen but arms no timer; otherwise it would boot forever
@@ -650,22 +646,55 @@ void enterDeepSleep(bool fromTimeout = false, bool quietRepaint = false) {
   // long press). A timeout sleep must stay off until the user wakes it — it
   // must not boot itself every minute. The clock is still shown as a static
   // sleep screen in both cases; only the timer wake is gated on fromTimeout.
+  // Computed after goToSleep()'s repaint but BEFORE the IMU/display/SD
+  // teardown below: the RTC read must not depend on devices already put to
+  // sleep, and /debug.log must still be writable while storage is mounted.
   const bool clockSleep = SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::CLOCK && !fromTimeout;
   uint64_t timerWakeMs = 0;
-  if (clockSleep && halClock.isAvailable()) {
+  unsigned long armReadMs = 0;
+  bool armTimed = false;
+  if (SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::CLOCK) {
+    const bool rtcAvail = halClock.isAvailable();
+    bool rtcReadOk = false;
     uint16_t y = 0;
     uint8_t mo = 0, d = 0, h = 0, mi = 0, s = 0, wd = 0;
-    if (halClock.getDateTime(y, mo, d, h, mi, s, wd)) {
-      // Arm 1.5 s past the next :00 so the RTC has definitely crossed the
-      // minute; millis() is boot-relative and cannot supply the sub-second
-      // phase of the RTC.
-      timerWakeMs = 61500U - static_cast<uint32_t>(s) * 1000U;
-    } else {
+    if (rtcAvail) {
+      armReadMs = millis();
+      armTimed = true;
+      rtcReadOk = halClock.getDateTime(y, mo, d, h, mi, s, wd);
+      if (rtcReadOk && clockSleep) {
+        // Arm 1.5 s past the next :00 so the RTC has definitely crossed the
+        // minute; millis() is boot-relative and cannot supply the sub-second
+        // phase of the RTC.
+        timerWakeMs = 61500U - static_cast<uint32_t>(s) * 1000U;
+      }
+    }
+    writeDebugLogf("SLPCLK arm avail=%d readOk=%d sec=%u nominalMs=%lu fromTimeout=%d quiet=%d", rtcAvail ? 1 : 0,
+                   rtcReadOk ? 1 : 0, static_cast<unsigned int>(s), static_cast<unsigned long>(timerWakeMs),
+                   fromTimeout ? 1 : 0, quietRepaint ? 1 : 0);
+    if (clockSleep && rtcAvail && !rtcReadOk) {
       LOG_ERR("MAIN", "Clock sleep: RTC read failed, no timer wake");
     }
-    if (timerWakeMs > 0) {
-      LOG_DBG("MAIN", "Timer wake in %lu ms", static_cast<unsigned long>(timerWakeMs));
-    }
+  }
+
+  halTiltSensor.deepSleep();
+  display.deepSleep();
+  Storage.prepareForDeepSleep();
+  LOG_DBG("MAIN", "Entering deep sleep");
+
+  // The /debug.log write and teardown above run between the RTC-second
+  // read and deep-sleep entry; subtract their elapsed time so the wake
+  // still lands just past the minute boundary instead of drifting late.
+  if (timerWakeMs > 0 && armTimed) {
+    const unsigned long elapsedMs = millis() - armReadMs;
+    timerWakeMs = elapsedMs >= timerWakeMs ? 1500 : timerWakeMs - elapsedMs;
+  }
+  if (timerWakeMs > 0) {
+    noteSleepClockArmed();
+    LOG_DBG("MAIN", "Timer wake in %lu ms", static_cast<unsigned long>(timerWakeMs));
+    // Final armed value after compensation. SPI-SD boards still accept
+    // writes here; SDMMC boards are already unmounted and skip silently.
+    writeDebugLogf("SLPCLK armed finalMs=%lu", static_cast<unsigned long>(timerWakeMs));
   }
 
   powerManager.startDeepSleep(gpio, wakeOnHeldButton, timerWakeMs);
@@ -726,6 +755,9 @@ void setupDisplayAndFonts(bool seamless = false, bool minimal = false) {
 }
 
 void setup() {
+  SleepClockDiagSnapshot prevBoot{};
+  beginSleepClockDiagBoot(static_cast<int>(esp_sleep_get_wakeup_cause()), static_cast<int>(esp_reset_reason()),
+                          prevBoot);
   BoardConfig::holdPowerRails();
 
 #ifdef ENABLE_SERIAL_LOG
@@ -756,6 +788,7 @@ void setup() {
   silentRebootPayload = 0;
 
   gpio.begin();
+  setSleepClockDiagStage(2);
   // Force CPU to 160 MHz before HalPowerManager records normalFreq, otherwise
   // we inherit whatever the second-stage bootloader left us with. On locked X3
   // devices the original Xteink bootloader hands off at a much lower clock
@@ -795,7 +828,9 @@ void setup() {
                                     !BoardConfig::isPicco() && mappedInputManager.isPressed(recoveryButton);
 
   halTiltSensor.begin();
+  setSleepClockDiagStage(3);
   halClock.begin();
+  setSleepClockDiagStage(4);
 
 #if FREEINK_DEVICE_X4 || FREEINK_DEVICE_X3
   LOG_INF("MAIN", "Hardware detect: %s", gpio.deviceIsX3() ? "X3" : "X4");
@@ -812,6 +847,7 @@ void setup() {
     return;
   }
 
+  setSleepClockDiagStage(5);
   HalSystem::checkPanic();
 
   APP_STATE.loadFromFile();
@@ -844,9 +880,23 @@ void setup() {
   // without bringing up stores, plugins, Bluetooth, or the frontlight. A held
   // button wins over the timer tick; rawInputActive() reads the hardware
   // directly because the debounced state is not sampled until later.
-  const bool timerWakeReentry = wakeupReason == HalGPIO::WakeupReason::Other && wakeupCause == ESP_SLEEP_WAKEUP_TIMER &&
-                                SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::CLOCK &&
-                                !gpio.rawInputActive();
+  const bool timerWakeCandidate = wakeupReason == HalGPIO::WakeupReason::Other &&
+                                  wakeupCause == ESP_SLEEP_WAKEUP_TIMER &&
+                                  SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::CLOCK;
+  // Sampled on every timer wake (not only full candidates) so the log below
+  // records the real button state even when another reentry term failed.
+  const bool rawInputActive = wakeupCause == ESP_SLEEP_WAKEUP_TIMER && gpio.rawInputActive();
+  const bool timerWakeReentry = timerWakeCandidate && !rawInputActive;
+  // Every boot, not only timer wakes: prevStage/prevCause reveal whether the
+  // previous (timer) boot reached this point at all, and boots-bootsAtArm
+  // counts boots since the timer was last armed.
+  writeDebugLogf(
+      "SLPCLK boot boots=%lu bootsAtArm=%lu prevStage=%u prevCause=%d prevReset=%d reason=%d cause=%d "
+      "reset=%d raw=%d reentry=%d",
+      static_cast<unsigned long>(prevBoot.boots + 1), static_cast<unsigned long>(prevBoot.bootsAtArm),
+      static_cast<unsigned int>(prevBoot.stage), prevBoot.wakeupCause, prevBoot.resetReason,
+      static_cast<int>(wakeupReason), static_cast<int>(wakeupCause), static_cast<int>(resetReason),
+      wakeupCause == ESP_SLEEP_WAKEUP_TIMER ? (rawInputActive ? 1 : 0) : -1, timerWakeReentry ? 1 : 0);
   if (timerWakeReentry) {
     LOG_DBG("MAIN", "Timer wake (clock sleep screen), repainting");
     // A saved frame lets the repaint rebuild the previous minute as the

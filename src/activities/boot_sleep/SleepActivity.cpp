@@ -35,6 +35,7 @@
 #include "fontIds.h"
 #include "images/Logo120.h"
 #include "images/MoonIcon.h"
+#include "util/WriteDebugLog.h"
 
 namespace {
 // Metalio: B/W sleep images use the full 0xF7 waveform instead of HALF (two
@@ -1275,10 +1276,14 @@ void SleepActivity::renderClockSleepScreen() const {
       renderer.cleanupGrayscaleWithFrameBuffer();
       drawClockSleepFrame(renderer, now);
       renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+      writeDebugLogf("SLPCLK repaint prev=%02d:%02d now=%02d:%02d", static_cast<int>(previous.hour),
+                     static_cast<int>(previous.minute), static_cast<int>(now.hour), static_cast<int>(now.minute));
     } else {
       LOG_ERR("SLP", "Clock timer wake: missing previous frame; full repaint");
       drawClockSleepFrame(renderer, now);
       renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+      writeDebugLogf("SLPCLK repaint missingPrev now=%02d:%02d", static_cast<int>(now.hour),
+                     static_cast<int>(now.minute));
     }
     saveSleepClockFrame(now);
     return;
