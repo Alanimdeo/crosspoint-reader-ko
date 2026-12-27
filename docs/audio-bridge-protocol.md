@@ -112,11 +112,11 @@ while actively streaming. During prebuffer, pause and A2DP suspend no samples ar
 submitted, so `position_ms` does not advance and no `POSITION` notifications are sent;
 positions resume from the same timeline after resume.
 
-Pico primes its A2DP jitter buffer with a 32-SBC-frame lead (~93 ms at 44.1 kHz / 128
+Pico primes its A2DP jitter buffer with a 64-SBC-frame lead (~186 ms at 44.1 kHz / 128
 samples per frame) at each active segment start/resume. This lead is part of the
 submitted timeline, so `POSITION` reflects all audio submitted to A2DP and can lead
 audible headphone playback by the jitter lead plus the headphone's own buffering
-(~0.1-0.2 s). Pause does not skip audio; the next position after resume continues from
+(~0.2-0.3 s). Pause does not skip audio; the next position after resume continues from
 the paused timeline and may briefly advance faster while the lead refills.
 
 ### Stream completion (`STREAM_DONE`, protocol v2)
