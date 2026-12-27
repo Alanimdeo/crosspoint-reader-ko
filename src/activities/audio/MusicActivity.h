@@ -29,7 +29,8 @@ class MusicActivity final : public Activity, private UiAppHost {
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
-  bool preventAutoSleep() override { return true; }
+  bool preventAutoSleep() override;
+  bool consumeSleepRequest() override;
   bool skipLoopDelay() override;
 
  private:
@@ -66,6 +67,7 @@ class MusicActivity final : public Activity, private UiAppHost {
 
   void pumpLink();
   void pumpAudio();
+  void pumpSleepTimer();
   void pumpUiTick();
   void pollRemoteVolume();
   void pollMediaControl();
@@ -91,10 +93,13 @@ class MusicActivity final : public Activity, private UiAppHost {
 
   void openExplorer();
   void loadExplorerDirectory(const std::string& path, const std::string& selectPath);
+  void runExplorerSearch(const std::string& query, const std::string& selectPath);
+  void openSearch();
   void activateExplorerSelection();
   void playFromExplorer(const audio::DirectoryEntry& entry);
   void playFolder(const std::string& folderPath);
-  int addToQueue(const std::vector<audio::DirectoryEntry>& entries);
+  int addToQueue(std::vector<audio::DirectoryEntry> entries);
+  void addFolderToQueue(const std::string& folderPath);
   void openExplorerItemMenu();
   void openDeleteConfirm(const audio::DirectoryEntry& entry);
   void deletePendingFile();
@@ -110,7 +115,7 @@ class MusicActivity final : public Activity, private UiAppHost {
   void closeOverlay();
   int overlayItemCount() const;
   const char* overlayTitle() const;
-  const char* overlayOptionLabel(int index) const;
+  const char* overlayOptionLabel(int index);
   void activateOverlayItem(int index);
   void connectFoundBridge(int index);
 
@@ -119,6 +124,7 @@ class MusicActivity final : public Activity, private UiAppHost {
   audio::RepeatMode repeatMode = audio::RepeatMode::Off;
   std::vector<audio::DirectoryEntry> explorerEntries;
   std::string explorerPath = audio::kMusicDirectory;
+  std::string explorerSearchQuery;
   std::vector<audiobridge::FoundDevice> found;
   std::string noticeText;
   std::string titleText;
@@ -134,6 +140,7 @@ class MusicActivity final : public Activity, private UiAppHost {
   // Render-task scratch buffers (reused by row providers).
   char rowNameBuf[512]{};
   char rowValueBuf[64]{};
+  char sleepTimerLabelBuf[40]{};
 
   freeink::ui::ListNav queueNav;
   freeink::ui::ListNav explorerNav;
@@ -150,6 +157,10 @@ class MusicActivity final : public Activity, private UiAppHost {
   uint32_t drainStartMs = 0;
   uint32_t noticeUntilMs = 0;
   uint32_t lastUiTickMs = 0;
+  uint8_t sleepTimerMinutes = 0;
+  uint32_t sleepTimerDeadlineMs = 0;
+  bool sleepRequested = false;
+  bool resumeAfterSearch = false;
   audio::Mp3Metadata currentMetadata;
 
   // Link/scan state (loop task).

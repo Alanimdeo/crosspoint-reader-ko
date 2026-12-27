@@ -43,19 +43,34 @@ TEST(AudioLibrary, HandlesPaths) {
   EXPECT_TRUE(audio::isRootPath("/"));
 }
 
+TEST(AudioLibrary, MatchesSearchQueryCaseInsensitively) {
+  EXPECT_TRUE(audio::trackNameMatchesQuery("01 - Yesterday.mp3", "yester"));
+  EXPECT_TRUE(audio::trackNameMatchesQuery("01 - Yesterday.mp3", "YESTER"));
+  EXPECT_TRUE(audio::trackNameMatchesQuery("사랑의 노래.mp3", "사랑"));
+  EXPECT_FALSE(audio::trackNameMatchesQuery("01 - Yesterday.mp3", "beatles"));
+  EXPECT_FALSE(audio::trackNameMatchesQuery("short.mp3", "a longer query"));
+  EXPECT_TRUE(audio::trackNameMatchesQuery("anything.mp3", ""));
+}
+
+TEST(AudioLibrary, ExtractsBaseName) {
+  EXPECT_EQ(audio::baseName("/Music/Rock/song.mp3"), "song.mp3");
+  EXPECT_EQ(audio::baseName("song.mp3"), "song.mp3");
+  EXPECT_EQ(audio::baseName("/"), "");
+}
+
 TEST(AudioLibrary, SortsDirectoriesBeforeFiles) {
   std::vector<audio::DirectoryEntry> entries = {
-      {"/Music/b.mp3", "b.mp3", false},
-      {"/Music/Rock", "Rock", true},
-      {"/Music/a.mp3", "a.mp3", false},
-      {"/Music/Jazz", "Jazz", true},
+      {"/Music/b.mp3", false},
+      {"/Music/Rock", true},
+      {"/Music/a.mp3", false},
+      {"/Music/Jazz", true},
   };
   audio::sortDirectoryEntries(entries);
   ASSERT_EQ(entries.size(), 4u);
-  EXPECT_EQ(entries[0].name, "Jazz");
-  EXPECT_EQ(entries[1].name, "Rock");
-  EXPECT_EQ(entries[2].name, "a.mp3");
-  EXPECT_EQ(entries[3].name, "b.mp3");
+  EXPECT_EQ(audio::baseName(entries[0].path), "Jazz");
+  EXPECT_EQ(audio::baseName(entries[1].path), "Rock");
+  EXPECT_EQ(audio::baseName(entries[2].path), "a.mp3");
+  EXPECT_EQ(audio::baseName(entries[3].path), "b.mp3");
 }
 
 TEST(PlayQueue, NavigatesInNaturalOrder) {
@@ -129,6 +144,45 @@ TEST(PlayQueue, RemovesAllMatchingPaths) {
   ASSERT_EQ(queue.size(), 1u);
   EXPECT_EQ(queue.current()->path, "b.mp3");
   EXPECT_EQ(queue.currentIndex(), 0);
+}
+
+// Mirrors the explorer crash fix: the queue is rebuilt in place (clear, then
+// add moved paths, then setCurrent) instead of deep-copying every path into
+// a temporary vector. Exercising clear()+add()+setCurrent()+shuffle rebuild
+// here guards the sequence MusicActivity now relies on.
+TEST(PlayQueue, RebuildsInPlaceAfterClear) {
+  audio::PlayQueue queue;
+  queue.add({"/Music/old1.mp3"});
+  queue.add({"/Music/old2.mp3"});
+  queue.setCurrent(0);
+  queue.setShuffle(true, 7u);
+  ASSERT_TRUE(queue.shuffleEnabled());
+
+  queue.clear();
+  EXPECT_TRUE(queue.empty());
+  EXPECT_EQ(queue.currentIndex(), -1);
+
+  std::vector<std::string> paths = {"/Music/a longer path with spaces.mp3", "/Music/b.mp3", "/Music/c.mp3"};
+  for (auto& path : paths) queue.add(audio::QueueItem{std::move(path)});
+  EXPECT_EQ(queue.size(), 3u);
+  EXPECT_TRUE(queue.setCurrent(2));
+  EXPECT_EQ(queue.current()->path, "/Music/c.mp3");
+
+  queue.setShuffle(true, 42u);
+  EXPECT_TRUE(queue.shuffleEnabled());
+  EXPECT_EQ(queue.currentIndex(), 2);
+  // Shuffled playback must visit every other index exactly once, then stop.
+  bool visited[3] = {false, false, true};
+  for (int step = 0; step < 2; ++step) {
+    const int next = queue.nextIndex(false);
+    ASSERT_GE(next, 0);
+    ASSERT_LT(next, 3);
+    EXPECT_FALSE(visited[next]);
+    visited[next] = true;
+    queue.setCurrent(next);
+  }
+  EXPECT_TRUE(visited[0] && visited[1] && visited[2]);
+  EXPECT_EQ(queue.nextIndex(false), -1);
 }
 
 TEST(Mp3Metadata, DecodesTextEncodings) {

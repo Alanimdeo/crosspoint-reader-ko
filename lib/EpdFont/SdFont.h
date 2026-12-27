@@ -3,9 +3,7 @@
 #include <HalStorage.h>
 
 #include <cstdint>
-#include <list>
 #include <string>
-#include <unordered_map>
 
 #include "EpdFontData.h"
 #include "SdFontFormat.h"
@@ -13,6 +11,11 @@
 /**
  * LRU Cache for glyph bitmap data loaded from SD card.
  * Automatically evicts least recently used entries when memory limit is reached.
+ *
+ * Fixed slot table instead of std::list/std::unordered_map: on the ESP32-C3
+ * every list/map node was a separate heap allocation per glyph, roughly
+ * doubling the cache footprint and fragmenting the remaining heap until tiny
+ * allocations failed mid-render.
  */
 class GlyphBitmapCache {
  public:
@@ -26,13 +29,17 @@ class GlyphBitmapCache {
     uint64_t key;
     uint8_t* bitmap;
     uint32_t size;
+    uint32_t lastUsed;
+    bool valid;
   };
 
  private:
+  static constexpr size_t kMaxEntries = 320;
   size_t maxCacheSize;
   size_t currentSize;
-  std::list<CacheEntry> cacheList;  // Most recent at front
-  std::unordered_map<uint64_t, std::list<CacheEntry>::iterator> cacheMap;
+  size_t entryCount;
+  uint32_t useClock;
+  CacheEntry entries[kMaxEntries];
 
   void evictOldest();
 

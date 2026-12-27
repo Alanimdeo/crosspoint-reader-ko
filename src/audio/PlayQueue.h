@@ -71,6 +71,14 @@ class PlayQueue {
     }
   }
 
+  // Reserves room for count items so bulk rebuilds grow the storage once
+  // instead of through repeated doubling reallocations. No-op when the
+  // retained capacity (kept across clear()) already covers count.
+  void reserve(const size_t count) {
+    items_.reserve(count);
+    if (shuffleEnabled_) shuffleOrder_.reserve(count);
+  }
+
   int add(QueueItem item) {
     items_.push_back(std::move(item));
     const int index = static_cast<int>(items_.size()) - 1;

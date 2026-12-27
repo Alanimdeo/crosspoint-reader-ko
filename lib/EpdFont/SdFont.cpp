@@ -13,46 +13,54 @@
 // GlyphBitmapCache Implementation
 // ============================================================================
 
-GlyphBitmapCache::GlyphBitmapCache(size_t maxSize) : maxCacheSize(maxSize), currentSize(0) {}
+GlyphBitmapCache::GlyphBitmapCache(size_t maxSize) : maxCacheSize(maxSize), currentSize(0), entryCount(0), useClock(0) {
+  for (auto& entry : entries) entry = CacheEntry{};
+}
 
 GlyphBitmapCache::~GlyphBitmapCache() { clear(); }
 
 void GlyphBitmapCache::evictOldest() {
-  while (currentSize > maxCacheSize && !cacheList.empty()) {
-    auto& oldest = cacheList.back();
-    currentSize -= oldest.size;
-    cacheMap.erase(oldest.key);
-    free(oldest.bitmap);
-    cacheList.pop_back();
+  size_t victim = kMaxEntries;
+  uint32_t oldest = UINT32_MAX;
+  for (size_t i = 0; i < kMaxEntries; ++i) {
+    if (!entries[i].valid) continue;
+    if (entries[i].lastUsed < oldest) {
+      oldest = entries[i].lastUsed;
+      victim = i;
+    }
   }
+  if (victim == kMaxEntries) return;
+  free(entries[victim].bitmap);
+  currentSize -= entries[victim].size;
+  entries[victim] = CacheEntry{};
+  --entryCount;
 }
 
 const uint8_t* GlyphBitmapCache::get(uint64_t key) {
-  auto it = cacheMap.find(key);
-  if (it == cacheMap.end()) {
-    return nullptr;
+  for (auto& entry : entries) {
+    if (!entry.valid || entry.key != key) continue;
+    entry.lastUsed = ++useClock;
+    return entry.bitmap;
   }
-
-  // Move to front (most recently used)
-  if (it->second != cacheList.begin()) {
-    cacheList.splice(cacheList.begin(), cacheList, it->second);
-  }
-
-  return it->second->bitmap;
+  return nullptr;
 }
 
 const uint8_t* GlyphBitmapCache::put(uint64_t key, const uint8_t* data, uint32_t size) {
-  // Check if already cached
-  auto it = cacheMap.find(key);
-  if (it != cacheMap.end()) {
-    // Move to front
-    if (it->second != cacheList.begin()) {
-      cacheList.splice(cacheList.begin(), cacheList, it->second);
+  if (data == nullptr || size == 0 || size > maxCacheSize) return nullptr;
+  for (auto& entry : entries) {
+    if (entry.valid && entry.key == key) {
+      entry.lastUsed = ++useClock;
+      return entry.bitmap;
     }
-    return it->second->bitmap;
   }
 
-  // Allocate and copy bitmap data
+  while (entryCount >= kMaxEntries || currentSize + size > maxCacheSize) {
+    const size_t before = entryCount;
+    evictOldest();
+    if (entryCount == before) break;
+  }
+  if (entryCount >= kMaxEntries || currentSize + size > maxCacheSize) return nullptr;
+
   uint8_t* bitmapCopy = static_cast<uint8_t*>(malloc(size));
   if (!bitmapCopy) {
     LOG_ERR("SDF", "Failed to allocate %u bytes for glyph cache", size);
@@ -60,25 +68,25 @@ const uint8_t* GlyphBitmapCache::put(uint64_t key, const uint8_t* data, uint32_t
   }
   memcpy(bitmapCopy, data, size);
 
-  // Add to cache
-  CacheEntry entry = {key, bitmapCopy, size};
-  cacheList.push_front(entry);
-  cacheMap[key] = cacheList.begin();
-  currentSize += size;
-
-  // Evict if over limit
-  evictOldest();
-
-  return bitmapCopy;
+  for (auto& entry : entries) {
+    if (entry.valid) continue;
+    entry = CacheEntry{key, bitmapCopy, size, ++useClock, true};
+    currentSize += size;
+    ++entryCount;
+    return bitmapCopy;
+  }
+  free(bitmapCopy);
+  return nullptr;
 }
 
 void GlyphBitmapCache::clear() {
-  for (auto& entry : cacheList) {
-    free(entry.bitmap);
+  for (auto& entry : entries) {
+    if (entry.valid) free(entry.bitmap);
+    entry = CacheEntry{};
   }
-  cacheList.clear();
-  cacheMap.clear();
   currentSize = 0;
+  entryCount = 0;
+  useClock = 0;
 }
 
 // ============================================================================
@@ -133,9 +141,8 @@ SdFontData::SdFontData(const char* path) : filePath(path), loaded(false), fontId
   memset(&header, 0, sizeof(header));
 
   // Initialize shared cache on first SdFontData creation
-  // Use larger cache (64KB) to improve performance with Korean fonts
   if (sharedCache == nullptr) {
-    sharedCache = new GlyphBitmapCache(32768);  // 32KB cache (conserve memory for XTC)
+    sharedCache = new (std::nothrow) GlyphBitmapCache(32768);  // 32KB cache (conserve memory for XTC)
   }
   cacheRefCount++;
 }
@@ -436,7 +443,7 @@ void SdFontData::setCacheSize(size_t maxBytes) {
   if (sharedCache != nullptr) {
     delete sharedCache;
   }
-  sharedCache = new GlyphBitmapCache(maxBytes);
+  sharedCache = new (std::nothrow) GlyphBitmapCache(maxBytes);
 }
 
 void SdFontData::clearCache() {

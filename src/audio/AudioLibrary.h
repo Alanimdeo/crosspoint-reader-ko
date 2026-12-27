@@ -9,15 +9,24 @@
 namespace audio {
 
 inline constexpr const char* kMusicDirectory = "/Music";
-inline constexpr size_t kMaxTracks = 200;
+// Song-file limit per directory; subfolders have their own smaller budget so
+// they never displace songs from the 500-track listing.
+inline constexpr size_t kMaxTracks = 500;
+inline constexpr size_t kMaxDirectoryEntries = 100;
 
+// Entries keep only their path: one string allocation per row instead of the
+// separate path + basename pair, and callers derive the display name on render.
 struct DirectoryEntry {
   std::string path;
-  std::string name;
   bool isDirectory = false;
 };
 
 inline char asciiLower(const char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
+
+inline std::string_view baseName(const std::string_view path) {
+  const size_t slash = path.rfind('/');
+  return slash == std::string_view::npos ? path : path.substr(slash + 1);
+}
 
 inline bool hasMp3Extension(const std::string_view name) {
   if (name.size() <= 4) return false;
@@ -33,7 +42,7 @@ inline std::string trackTitle(const std::string_view filename) {
   return std::string(stem);
 }
 
-inline bool trackNameLess(const std::string& a, const std::string& b) {
+inline bool trackNameLessView(const std::string_view a, const std::string_view b) {
   const size_t n = std::min(a.size(), b.size());
   for (size_t i = 0; i < n; ++i) {
     const unsigned char ca = static_cast<unsigned char>(asciiLower(a[i]));
@@ -41,6 +50,19 @@ inline bool trackNameLess(const std::string& a, const std::string& b) {
     if (ca != cb) return ca < cb;
   }
   return a.size() < b.size();
+}
+
+inline bool trackNameLess(const std::string& a, const std::string& b) { return trackNameLessView(a, b); }
+
+inline bool trackNameMatchesQuery(const std::string_view name, const std::string_view query) {
+  if (query.empty()) return true;
+  if (query.size() > name.size()) return false;
+  for (size_t i = 0; i + query.size() <= name.size(); ++i) {
+    size_t j = 0;
+    while (j < query.size() && asciiLower(name[i + j]) == asciiLower(query[j])) ++j;
+    if (j == query.size()) return true;
+  }
+  return false;
 }
 
 inline void sortTrackNames(std::vector<std::string>& names) { std::sort(names.begin(), names.end(), trackNameLess); }
@@ -65,7 +87,7 @@ inline bool isRootPath(const std::string& path) { return path.empty() || path ==
 
 inline bool directoryEntryLess(const DirectoryEntry& a, const DirectoryEntry& b) {
   if (a.isDirectory != b.isDirectory) return a.isDirectory;
-  return trackNameLess(a.name, b.name);
+  return trackNameLessView(baseName(a.path), baseName(b.path));
 }
 
 inline void sortDirectoryEntries(std::vector<DirectoryEntry>& entries) {
@@ -73,5 +95,14 @@ inline void sortDirectoryEntries(std::vector<DirectoryEntry>& entries) {
 }
 
 std::vector<DirectoryEntry> listDirectory(const std::string& path, size_t maxEntries = kMaxTracks);
+// MP3 file paths only (no subfolders), sorted by filename, capped at maxEntries.
+std::vector<std::string> listMp3Files(const std::string& path, size_t maxEntries);
+// Recursively searches `root` for MP3 files whose filename contains `query`
+// (ASCII case-insensitive). Stops at maxResults to bound memory use.
+std::vector<DirectoryEntry> searchMp3Files(const std::string& root, const std::string& query,
+                                           size_t maxResults = kMaxTracks);
+// True when the directory contains at least one MP3 file. Scans with no
+// vector allocation so callers can check before releasing existing state.
+bool hasMp3File(const std::string& path);
 
 }  // namespace audio

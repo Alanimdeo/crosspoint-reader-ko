@@ -45,6 +45,9 @@ class Activity {
 
   virtual bool skipLoopDelay() { return false; }
   virtual bool preventAutoSleep() { return false; }
+  // One-shot request for an activity-owned sleep timer to enter deep sleep via
+  // the normal main-loop path (sleep screen, audio/radio teardown, plugins).
+  virtual bool consumeSleepRequest() { return false; }
   // Exclusive storage activities suspend global controls and normal activity
   // transitions so no filesystem code races a raw SD-card owner.
   virtual bool requiresExclusiveStorageLoop() const { return false; }

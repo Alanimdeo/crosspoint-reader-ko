@@ -1335,6 +1335,13 @@ void loop() {
   // cppcheck-suppress unreadVariable  ; referenced only inside LOG_DBG, which compiles out at LOG_LEVEL<2
   const unsigned long activityDuration = millis() - activityStartTime;
 
+  if (activityManager.consumeSleepRequest()) {
+    LOG_DBG("SLP", "Activity sleep timer expired");
+    enterDeepSleep(true);
+    // This should never be hit as `enterDeepSleep` calls esp_deep_sleep_start
+    return;
+  }
+
   const unsigned long loopDuration = millis() - loopStartTime;
   if (loopDuration > maxLoopDuration) {
     maxLoopDuration = loopDuration;

@@ -2,17 +2,22 @@
 
 #include <Arduino.h>
 #include <BoardConfig.h>
+#include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <I18n.h>
 #include <Logging.h>
+#include <Memory.h>
+#include <SdFont.h>
 #include <Utf8.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <utility>
 
 #include "MappedInputManager.h"
+#include "activities/util/KeyboardEntryActivity.h"
 #include "components/UIScale.h"
 #include "components/UITheme.h"
 #include "components/UiAppHelpers.h"
@@ -28,10 +33,20 @@ constexpr uint32_t kLinkRetryMs = 500;
 constexpr uint32_t kScanPollMs = 250;
 constexpr uint32_t kScanDurationMs = 10000;
 constexpr uint32_t kDrainTimeoutMs = 15000;
+constexpr size_t kSdGlyphCacheClearBytes = 8u * 1024u;
 constexpr int kVolumeStep = 5;
-constexpr size_t kMaxQueueItems = 200;
+constexpr size_t kMaxQueueItems = audio::kMaxTracks;
 constexpr int kTitleScale256 = 333;
 constexpr int kMarqueeStepPx = 24;
+constexpr uint8_t kSleepTimerChoices[] = {0, 1, 5, 10, 15, 30, 45, 60, 90, 120};
+
+uint8_t nextSleepTimerMinutes(const uint8_t current) {
+  constexpr size_t count = sizeof(kSleepTimerChoices) / sizeof(kSleepTimerChoices[0]);
+  for (size_t i = 0; i < count; ++i) {
+    if (kSleepTimerChoices[i] == current) return kSleepTimerChoices[(i + 1) % count];
+  }
+  return kSleepTimerChoices[0];
+}
 
 const char* headphonesLabel(const audiobridge::A2dpState state) {
   switch (state) {
@@ -111,6 +126,11 @@ void formatError(const uint8_t code, char* out, const size_t cap) {
       std::snprintf(out, cap, tr(STR_MUSIC_ERROR), static_cast<unsigned>(code));
       break;
   }
+}
+
+void releaseFontCacheIfLarge(GfxRenderer& renderer) {
+  if (SdFontData::getCacheUsedSize() <= kSdGlyphCacheClearBytes) return;
+  if (auto* fontCache = renderer.getFontCacheManager()) fontCache->releaseSdFontCaches();
 }
 
 void drawScaledTitle(GfxRenderer& renderer, const int fontId, const fui::Rect rect, const char* text,
@@ -234,6 +254,10 @@ void MusicActivity::onEnter() {
   lastScanPollMs = 0;
   lastUiTickMs = millis();
   noticeUntilMs = 0;
+  sleepTimerMinutes = 0;
+  sleepTimerDeadlineMs = 0;
+  sleepRequested = false;
+  resumeAfterSearch = false;
   deletePath.clear();
   deleteName.clear();
   queue.clear();
@@ -241,6 +265,7 @@ void MusicActivity::onEnter() {
   found.clear();
   explorerEntries.clear();
   explorerPath = audio::kMusicDirectory;
+  explorerSearchQuery.clear();
   queueNav.reset();
   explorerNav.reset();
   scanNav.reset();
@@ -274,12 +299,28 @@ void MusicActivity::onEnter() {
 }
 
 void MusicActivity::onExit() {
+  sleepTimerMinutes = 0;
+  sleepTimerDeadlineMs = 0;
+  sleepRequested = false;
+  resumeAfterSearch = false;
   stopPlayback(AB_STOP_USER, true);
   if (audiobridge::running()) {
     audiobridge::disconnect();
     if (!audiobridge::end(1500)) LOG_ERR("AUD", "Audio BLE teardown incomplete");
   }
+  if (auto* fontCache = renderer.getFontCacheManager()) fontCache->releaseSdFontCaches();
   Activity::onExit();
+}
+
+// Keep the system awake only while audio is actually playing (or draining at
+// EOF). Once paused or stopped, the main loop's inactivity timer and system
+// sleep-timeout setting take over and put the device to sleep.
+bool MusicActivity::preventAutoSleep() { return transport == Transport::Active || transport == Transport::Draining; }
+
+bool MusicActivity::consumeSleepRequest() {
+  if (!sleepRequested) return false;
+  sleepRequested = false;
+  return true;
 }
 
 bool MusicActivity::skipLoopDelay() { return transport == Transport::Active; }
@@ -306,6 +347,17 @@ void MusicActivity::loop() {
 
   handleInput();
   routeTouchInput();
+  pumpSleepTimer();
+}
+
+void MusicActivity::pumpSleepTimer() {
+  if (sleepTimerMinutes == 0) return;
+  if (static_cast<int32_t>(millis() - sleepTimerDeadlineMs) < 0) return;
+  LOG_INF("AUD", "Sleep timer expired (%u min); stopping playback", static_cast<unsigned>(sleepTimerMinutes));
+  sleepTimerMinutes = 0;
+  sleepTimerDeadlineMs = 0;
+  stopPlayback(AB_STOP_USER, true);
+  sleepRequested = true;
 }
 
 void MusicActivity::pumpLink() {
@@ -570,8 +622,14 @@ bool MusicActivity::handleOverlayInput() {
     closeOverlay();
     return true;
   }
-  if (mappedInput.wasPressed(MappedInputManager::Button::Up)) moveMenuSelection(-1, count);
-  if (mappedInput.wasPressed(MappedInputManager::Button::Down)) moveMenuSelection(1, count);
+  if (mappedInput.wasPressed(MappedInputManager::Button::Up) ||
+      mappedInput.wasPressed(MappedInputManager::Button::Left)) {
+    moveMenuSelection(-1, count);
+  }
+  if (mappedInput.wasPressed(MappedInputManager::Button::Down) ||
+      mappedInput.wasPressed(MappedInputManager::Button::Right)) {
+    moveMenuSelection(1, count);
+  }
   if (mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, kLongPressMs)) return true;
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) && count > 0) {
     const int selected = std::min(menuSelected.load(), count - 1);
@@ -626,11 +684,18 @@ bool MusicActivity::handleExplorerInput() {
       mode = UiMode::Player;
       overlay = Overlay::None;
       menuSelected = 0;
+      std::vector<audio::DirectoryEntry>().swap(explorerEntries);
+      explorerSearchQuery.clear();
+      releaseFontCacheIfLarge(renderer);
     }
     requestUpdate();
     return true;
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    if (!explorerSearchQuery.empty()) {
+      loadExplorerDirectory(explorerPath, "");
+      return true;
+    }
     if (audio::isRootPath(explorerPath)) {
       setNotice(tr(STR_MUSIC_EXPLORER_ROOT_HINT), 2000);
       requestUpdate();
@@ -797,6 +862,11 @@ void MusicActivity::startTrack(const int index) {
     mode = UiMode::Player;
     overlay = Overlay::None;
     menuSelected = 0;
+    // Explorer rows are not shown in Player and are reloaded by openExplorer();
+    // free their path strings before rendering starts.
+    std::vector<audio::DirectoryEntry>().swap(explorerEntries);
+    explorerSearchQuery.clear();
+    releaseFontCacheIfLarge(renderer);
   }
   refreshCurrentUi();
   clearNotice();
@@ -898,6 +968,7 @@ void MusicActivity::openExplorer() {
     mode = UiMode::Explorer;
     overlay = Overlay::None;
     menuSelected = 0;
+    releaseFontCacheIfLarge(renderer);
   }
   clearNotice();
   loadExplorerDirectory(audio::kMusicDirectory, "");
@@ -905,6 +976,15 @@ void MusicActivity::openExplorer() {
 
 void MusicActivity::loadExplorerDirectory(const std::string& path, const std::string& selectPath) {
   std::string target = path.empty() ? "/" : path;
+  // Release the old rows before reading the next directory so old and new
+  // path strings never coexist at peak heap. selectPath can alias
+  // explorerPath (Back navigation), so leave explorerPath untouched until
+  // the selection index has been resolved.
+  {
+    RenderLock lock(*this);
+    std::vector<audio::DirectoryEntry>().swap(explorerEntries);
+    explorerSearchQuery.clear();
+  }
   auto entries = audio::listDirectory(target);
   bool fallback = false;
   if (target == audio::kMusicDirectory && entries.empty() && !Storage.exists(audio::kMusicDirectory)) {
@@ -915,7 +995,35 @@ void MusicActivity::loadExplorerDirectory(const std::string& path, const std::st
   {
     RenderLock lock(*this);
     explorerEntries = std::move(entries);
+    int select = 0;
+    if (!selectPath.empty()) {
+      for (size_t i = 0; i < explorerEntries.size(); ++i) {
+        if (explorerEntries[i].path == selectPath) {
+          select = static_cast<int>(i);
+          break;
+        }
+      }
+    }
     explorerPath = target;
+    explorerNav.reset();
+    explorerNav.requestSelection(select);
+  }
+  if (fallback) setNotice(tr(STR_MUSIC_NO_MUSIC_DIR), 0);
+  requestUpdate();
+}
+
+void MusicActivity::runExplorerSearch(const std::string& query, const std::string& selectPath) {
+  if (query.empty()) return;
+  {
+    RenderLock lock(*this);
+    std::vector<audio::DirectoryEntry>().swap(explorerEntries);
+    if (mode != UiMode::Explorer) explorerPath = audio::kMusicDirectory;
+  }
+  auto entries = audio::searchMp3Files(audio::kMusicDirectory, query, audio::kMaxTracks);
+  {
+    RenderLock lock(*this);
+    explorerEntries = std::move(entries);
+    explorerSearchQuery = query;
     int select = 0;
     if (!selectPath.empty()) {
       for (size_t i = 0; i < explorerEntries.size(); ++i) {
@@ -927,9 +1035,74 @@ void MusicActivity::loadExplorerDirectory(const std::string& path, const std::st
     }
     explorerNav.reset();
     explorerNav.requestSelection(select);
+    mode = UiMode::Explorer;
+    overlay = Overlay::None;
+    menuSelected = 0;
+    releaseFontCacheIfLarge(renderer);
   }
-  if (fallback) setNotice(tr(STR_MUSIC_NO_MUSIC_DIR), 0);
   requestUpdate();
+}
+
+void MusicActivity::openSearch() {
+  if (transport == Transport::Draining) return;
+  {
+    RenderLock lock(*this);
+    overlay = Overlay::None;
+    menuSelected = 0;
+  }
+
+  bool resume = false;
+  if (transport == Transport::Active) {
+    if (!audiobridge::setPaused(true)) {
+      setNotice(tr(STR_MUSIC_ERR_LINK), 3000);
+      requestUpdate();
+      return;
+    }
+    transport = Transport::Paused;
+    uiTransport.store(static_cast<uint8_t>(transport));
+    resume = true;
+  }
+  resumeAfterSearch = resume;
+
+  auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_MUSIC_MENU_SEARCH),
+                                                           explorerSearchQuery, 48, InputType::Text);
+  if (!keyboard) {
+    LOG_ERR("AUD", "OOM: music search keyboard");
+    if (resumeAfterSearch) {
+      resumeAfterSearch = false;
+      if (audiobridge::ready() && audiobridge::setPaused(false)) {
+        transport = Transport::Active;
+        uiTransport.store(static_cast<uint8_t>(transport));
+      }
+    }
+    setNotice(tr(STR_LIBRARY_SEARCH_UNAVAILABLE), 3000);
+    requestUpdate();
+    return;
+  }
+
+  startActivityForResult(std::move(keyboard), [this](const ActivityResult& result) {
+    if (!result.isCancelled) {
+      std::string query = std::get<KeyboardResult>(result.data).text;
+      size_t begin = 0;
+      size_t end = query.size();
+      while (begin < end && std::isspace(static_cast<unsigned char>(query[begin]))) ++begin;
+      while (end > begin && std::isspace(static_cast<unsigned char>(query[end - 1]))) --end;
+      query = query.substr(begin, end - begin);
+      if (query.empty()) {
+        loadExplorerDirectory(audio::kMusicDirectory, "");
+      } else {
+        runExplorerSearch(query, "");
+      }
+    }
+    if (resumeAfterSearch) {
+      resumeAfterSearch = false;
+      if (transport == Transport::Paused && audiobridge::ready() && audiobridge::setPaused(false)) {
+        transport = Transport::Active;
+        uiTransport.store(static_cast<uint8_t>(transport));
+      }
+      requestUpdate();
+    }
+  });
 }
 
 void MusicActivity::activateExplorerSelection() {
@@ -948,28 +1121,42 @@ void MusicActivity::activateExplorerSelection() {
 }
 
 void MusicActivity::playFromExplorer(const audio::DirectoryEntry& entry) {
-  std::vector<audio::QueueItem> items;
-  int start = -1;
-  {
-    RenderLock lock(*this);
-    items.reserve(explorerEntries.size());
-    for (const auto& item : explorerEntries) {
-      if (item.isDirectory) continue;
-      audio::QueueItem queued;
-      queued.path = item.path;
-      if (item.path == entry.path) start = static_cast<int>(items.size());
-      items.push_back(std::move(queued));
-    }
-  }
-  if (items.empty() || start < 0) return;
   if (!audiobridge::ready()) {
     setNotice(tr(STR_MUSIC_NO_BRIDGE), 3000);
     requestUpdate();
     return;
   }
+  int start = -1;
   {
     RenderLock lock(*this);
-    queue.replaceWith(std::move(items), start);
+    // Pre-scan without allocating or mutating, so a stale entry cannot
+    // destroy the current queue/explorer state.
+    size_t fileCount = 0;
+    for (const auto& item : explorerEntries) {
+      if (item.isDirectory) continue;
+      if (item.path == entry.path) start = static_cast<int>(fileCount);
+      ++fileCount;
+    }
+    if (start < 0) return;
+    // Build the new queue in place by moving paths out of explorerEntries.
+    // Clearing the old queue first frees its path strings (capacity is
+    // retained), so peak heap no longer holds the old queue, the explorer,
+    // and a deep copy of every path at once. Deep-copying 200 paths here
+    // exhausted the heap and aborted in std::string assignment. Returning
+    // to the explorer reloads the directory (openExplorer), so the
+    // moved-from explorer paths are never read again.
+    const bool shuffle = queue.shuffleEnabled();
+    queue.clear();
+    if (shuffle) queue.setShuffle(false, 0);
+    queue.reserve(fileCount);
+    for (auto& item : explorerEntries) {
+      if (item.isDirectory) continue;
+      queue.add(audio::QueueItem{std::move(item.path)});
+    }
+    std::vector<audio::DirectoryEntry>().swap(explorerEntries);
+    explorerSearchQuery.clear();
+    queue.setCurrent(start);
+    if (shuffle) queue.setShuffle(true, millis());
     queueNav.requestSelection(start);
     mode = UiMode::Player;
     overlay = Overlay::None;
@@ -979,16 +1166,7 @@ void MusicActivity::playFromExplorer(const audio::DirectoryEntry& entry) {
 }
 
 void MusicActivity::playFolder(const std::string& folderPath) {
-  const auto entries = audio::listDirectory(folderPath);
-  std::vector<audio::QueueItem> items;
-  items.reserve(entries.size());
-  for (const auto& entry : entries) {
-    if (entry.isDirectory) continue;
-    audio::QueueItem queued;
-    queued.path = entry.path;
-    items.push_back(std::move(queued));
-  }
-  if (items.empty()) {
+  if (!audio::hasMp3File(folderPath)) {
     setNotice(tr(STR_MUSIC_EXPLORER_EMPTY), 2000);
     requestUpdate();
     return;
@@ -998,32 +1176,61 @@ void MusicActivity::playFolder(const std::string& folderPath) {
     requestUpdate();
     return;
   }
+  bool shuffle = false;
   {
     RenderLock lock(*this);
-    queue.replaceWith(std::move(items), 0);
-    queueNav.requestSelection(0);
-    mode = UiMode::Player;
-    overlay = Overlay::None;
-    menuSelected = 0;
+    // Release the old explorer and queue before reading the new folder so
+    // only one 500-path listing exists on the heap while it is built.
+    std::vector<audio::DirectoryEntry>().swap(explorerEntries);
+    explorerSearchQuery.clear();
+    shuffle = queue.shuffleEnabled();
+    queue.clear();
+    if (shuffle) queue.setShuffle(false, 0);
+  }
+  {
+    auto entries = audio::listDirectory(folderPath);
+    size_t fileCount = 0;
+    for (const auto& entry : entries) {
+      if (!entry.isDirectory) ++fileCount;
+    }
+    if (fileCount == 0) {
+      setNotice(tr(STR_MUSIC_EXPLORER_EMPTY), 2000);
+      requestUpdate();
+      return;
+    }
+    {
+      RenderLock lock(*this);
+      queue.reserve(fileCount);
+      for (auto& entry : entries) {
+        if (entry.isDirectory) continue;
+        queue.add(audio::QueueItem{std::move(entry.path)});
+      }
+      queue.setCurrent(0);
+      if (shuffle) queue.setShuffle(true, millis());
+      queueNav.requestSelection(0);
+      mode = UiMode::Player;
+      overlay = Overlay::None;
+      menuSelected = 0;
+    }
   }
   startTrack(0);
 }
 
-int MusicActivity::addToQueue(const std::vector<audio::DirectoryEntry>& entries) {
+int MusicActivity::addToQueue(std::vector<audio::DirectoryEntry> entries) {
   int added = 0;
   bool full = false;
   bool selectedFirst = false;
   {
     RenderLock lock(*this);
-    for (const auto& entry : entries) {
+    const size_t target = std::min(kMaxQueueItems, queue.size() + entries.size());
+    queue.reserve(target);
+    for (auto& entry : entries) {
       if (entry.isDirectory) continue;
       if (queue.size() >= kMaxQueueItems) {
         full = true;
         break;
       }
-      audio::QueueItem item;
-      item.path = entry.path;
-      queue.add(std::move(item));
+      queue.add(audio::QueueItem{std::move(entry.path)});
       ++added;
     }
     if (added > 0 && !queue.hasCurrent()) {
@@ -1047,6 +1254,74 @@ int MusicActivity::addToQueue(const std::vector<audio::DirectoryEntry>& entries)
   return added;
 }
 
+void MusicActivity::addFolderToQueue(const std::string& folderPath) {
+  if (!audio::hasMp3File(folderPath)) {
+    setNotice(tr(STR_MUSIC_EXPLORER_EMPTY), 2500);
+    requestUpdate();
+    return;
+  }
+  size_t remaining = 0;
+  {
+    RenderLock lock(*this);
+    remaining = queue.size() < kMaxQueueItems ? kMaxQueueItems - queue.size() : 0;
+  }
+  if (remaining == 0) {
+    setNotice(tr(STR_MUSIC_QUEUE_FULL), 2500);
+    requestUpdate();
+    return;
+  }
+  std::string explorerDir;
+  std::string selectedPath;
+  {
+    RenderLock lock(*this);
+    explorerDir = explorerPath;
+    const int selected = explorerNav.selected.load();
+    if (selected >= 0 && selected < static_cast<int>(explorerEntries.size())) {
+      selectedPath = explorerEntries[static_cast<size_t>(selected)].path;
+    }
+    // Release explorer rows before listing only the MP3 paths that still fit
+    // in the queue (remaining + 1 to detect truncation), so the old queue and
+    // the temporary listing never exceed the 500-path budget together.
+    std::vector<audio::DirectoryEntry>().swap(explorerEntries);
+  }
+  auto files = audio::listMp3Files(folderPath, remaining + 1);
+  if (files.empty()) {
+    loadExplorerDirectory(explorerDir, selectedPath);
+    setNotice(tr(STR_MUSIC_EXPLORER_EMPTY), 2500);
+    requestUpdate();
+    return;
+  }
+  const bool full = files.size() > remaining;
+  int added = 0;
+  bool selectedFirst = false;
+  {
+    RenderLock lock(*this);
+    queue.reserve(std::min(kMaxQueueItems, queue.size() + files.size()));
+    const size_t take = std::min(remaining, files.size());
+    for (size_t i = 0; i < take; ++i) {
+      queue.add(audio::QueueItem{std::move(files[i])});
+      ++added;
+    }
+    if (added > 0 && !queue.hasCurrent()) {
+      queue.setCurrent(0);
+      queueNav.requestSelection(0);
+      selectedFirst = true;
+    }
+  }
+  if (selectedFirst) currentMetadata = {};
+  if (added > 0) refreshCurrentUi();
+  if (full) {
+    setNotice(tr(STR_MUSIC_QUEUE_FULL), 2500);
+  } else if (added > 0) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), tr(STR_MUSIC_ADDED_QUEUE), static_cast<unsigned>(added));
+    setNotice(buf, 2500);
+  } else {
+    setNotice(tr(STR_MUSIC_EXPLORER_EMPTY), 2500);
+  }
+  loadExplorerDirectory(explorerDir, selectedPath);
+}
+
 void MusicActivity::openExplorerItemMenu() {
   const int index = explorerNav.selected.load();
   if (index < 0 || index >= static_cast<int>(explorerEntries.size())) return;
@@ -1063,7 +1338,7 @@ void MusicActivity::openDeleteConfirm(const audio::DirectoryEntry& entry) {
   {
     RenderLock lock(*this);
     deletePath = entry.path;
-    deleteName = audio::trackTitle(entry.name);
+    deleteName = audio::trackTitle(audio::baseName(entry.path));
     overlay = Overlay::DeleteConfirm;
     menuSelected = 1;  // Default to Cancel.
   }
@@ -1112,7 +1387,11 @@ void MusicActivity::deletePendingFile() {
     refreshCurrentUi();
   }
   setNotice(tr(STR_MUSIC_DELETED), 2000);
-  loadExplorerDirectory(explorerPath, nextSelection);
+  if (!explorerSearchQuery.empty()) {
+    runExplorerSearch(explorerSearchQuery, nextSelection);
+  } else {
+    loadExplorerDirectory(explorerPath, nextSelection);
+  }
 }
 
 void MusicActivity::enterQueueEdit() {
@@ -1297,11 +1576,11 @@ int MusicActivity::overlayItemCount() const {
     case Overlay::BridgeScan:
       return 0;
     case Overlay::PlayerMenu:
-      return 4;
+      return 6;
     case Overlay::ExplorerItemMenu: {
       const int index = explorerNav.selected.load();
       if (index < 0 || index >= static_cast<int>(explorerEntries.size())) return 0;
-      return explorerEntries[static_cast<size_t>(index)].isDirectory ? 2 : 3;
+      return explorerEntries[static_cast<size_t>(index)].isDirectory ? 3 : 4;
     }
     case Overlay::QueueItemMenu:
       return 4;
@@ -1333,7 +1612,7 @@ const char* MusicActivity::overlayTitle() const {
   return "";
 }
 
-const char* MusicActivity::overlayOptionLabel(const int index) const {
+const char* MusicActivity::overlayOptionLabel(const int index) {
   switch (overlay) {
     case Overlay::None:
     case Overlay::BridgeScan:
@@ -1345,23 +1624,36 @@ const char* MusicActivity::overlayOptionLabel(const int index) const {
         case 1:
           return repeatLabel(repeatMode);
         case 2:
-          return tr(STR_MUSIC_MENU_EDIT_QUEUE);
+          if (sleepTimerMinutes == 0) return tr(STR_MUSIC_MENU_SLEEP_TIMER_OFF);
+          std::snprintf(sleepTimerLabelBuf, sizeof(sleepTimerLabelBuf), tr(STR_MUSIC_MENU_SLEEP_TIMER_ON),
+                        static_cast<unsigned>(sleepTimerMinutes));
+          return sleepTimerLabelBuf;
         case 3:
+          return tr(STR_MUSIC_MENU_SEARCH);
+        case 4:
+          return tr(STR_MUSIC_MENU_EDIT_QUEUE);
+        case 5:
           return tr(STR_MUSIC_MENU_BLUETOOTH);
         default:
           return "";
       }
-    case Overlay::ExplorerItemMenu:
+    case Overlay::ExplorerItemMenu: {
+      const int selected = explorerNav.selected.load();
+      const bool directory = selected >= 0 && selected < static_cast<int>(explorerEntries.size()) &&
+                             explorerEntries[static_cast<size_t>(selected)].isDirectory;
       switch (index) {
         case 0:
           return tr(STR_MUSIC_MENU_PLAY_NOW);
         case 1:
           return tr(STR_MUSIC_MENU_ADD_QUEUE);
         case 2:
-          return tr(STR_MUSIC_MENU_DELETE_FILE);
+          return directory ? tr(STR_MUSIC_MENU_SEARCH) : tr(STR_MUSIC_MENU_DELETE_FILE);
+        case 3:
+          return directory ? "" : tr(STR_MUSIC_MENU_SEARCH);
         default:
           return "";
       }
+    }
     case Overlay::QueueItemMenu:
       switch (index) {
         case 0:
@@ -1413,11 +1705,22 @@ void MusicActivity::activateOverlayItem(const int index) {
       } else if (index == 2) {
         {
           RenderLock lock(*this);
+          sleepTimerMinutes = nextSleepTimerMinutes(sleepTimerMinutes);
+          sleepTimerDeadlineMs =
+              sleepTimerMinutes == 0 ? 0 : millis() + static_cast<uint32_t>(sleepTimerMinutes) * 60000u;
+          sleepRequested = false;
+        }
+        requestUpdate();
+      } else if (index == 3) {
+        openSearch();
+      } else if (index == 4) {
+        {
+          RenderLock lock(*this);
           overlay = Overlay::None;
           menuSelected = 0;
         }
         enterQueueEdit();
-      } else if (index == 3) {
+      } else if (index == 5) {
         openBluetoothMenu();
       }
       return;
@@ -1439,14 +1742,20 @@ void MusicActivity::activateOverlayItem(const int index) {
         }
       } else if (index == 1) {
         if (entry.isDirectory) {
-          addToQueue(audio::listDirectory(entry.path));
+          addFolderToQueue(entry.path);
         } else {
           std::vector<audio::DirectoryEntry> one;
-          one.push_back(entry);
-          addToQueue(one);
+          one.push_back(std::move(entry));
+          addToQueue(std::move(one));
         }
-      } else if (index == 2 && !entry.isDirectory) {
-        openDeleteConfirm(entry);
+      } else if (index == 2) {
+        if (entry.isDirectory) {
+          openSearch();
+        } else {
+          openDeleteConfirm(entry);
+        }
+      } else if (index == 3 && !entry.isDirectory) {
+        openSearch();
       }
       return;
     }
@@ -1510,7 +1819,9 @@ void MusicActivity::provideExplorerRow(void* ctx, const uint16_t index, fui::Lis
   auto* self = static_cast<MusicActivity*>(ctx);
   if (index >= self->explorerEntries.size()) return;
   const auto& entry = self->explorerEntries[index];
-  std::snprintf(self->rowNameBuf, sizeof(self->rowNameBuf), "%s%s", entry.name.c_str(), entry.isDirectory ? "/" : "");
+  const std::string_view name = audio::baseName(entry.path);
+  std::snprintf(self->rowNameBuf, sizeof(self->rowNameBuf), "%.*s%s", static_cast<int>(name.size()), name.data(),
+                entry.isDirectory ? "/" : "");
   item.label = self->rowNameBuf;
   item.icon = listIconFor(entry.isDirectory ? UIIcon::Folder : UIIcon::File);
   item.actionValue = static_cast<int16_t>(index);
@@ -1574,8 +1885,11 @@ void MusicActivity::buildScreen(UiScreen& screen) {
   }
   const fui::Rect headerRect = screen.takeTop(static_cast<int16_t>(smallH + pad), gap);
 
+  const bool searching = mode == UiMode::Explorer && !explorerSearchQuery.empty();
   if (overlay == Overlay::BridgeScan) {
     std::snprintf(rowNameBuf, sizeof(rowNameBuf), "%s", tr(STR_MUSIC_SCAN));
+  } else if (searching) {
+    std::snprintf(rowNameBuf, sizeof(rowNameBuf), "%s: %s", tr(STR_SEARCH), explorerSearchQuery.c_str());
   } else if (mode == UiMode::Explorer) {
     std::snprintf(rowNameBuf, sizeof(rowNameBuf), "%s", tr(STR_MUSIC_EXPLORER));
   } else {
@@ -1589,6 +1903,9 @@ void MusicActivity::buildScreen(UiScreen& screen) {
   screen.target().text(fui::Rect{headerRect.x, headerRect.y, headerSplit, headerRect.height}, rowNameBuf, headerStyle);
   if (overlay == Overlay::BridgeScan) {
     rowNameBuf[0] = '\0';
+  } else if (searching) {
+    std::snprintf(rowNameBuf, sizeof(rowNameBuf), tr(STR_MUSIC_SEARCH_COUNT),
+                  static_cast<unsigned>(explorerEntries.size()));
   } else if (mode == UiMode::Explorer) {
     std::snprintf(rowNameBuf, sizeof(rowNameBuf), "%s", explorerPath.c_str());
   } else {
@@ -1625,7 +1942,8 @@ void MusicActivity::buildScreen(UiScreen& screen) {
     if (count == 0) {
       fui::TextStyle emptyStyle = theme.smallText;
       emptyStyle.align = fui::TextAlign::Center;
-      screen.target().text(screen.body(), tr(STR_MUSIC_EXPLORER_EMPTY), emptyStyle);
+      screen.target().text(screen.body(), searching ? tr(STR_MUSIC_SEARCH_EMPTY) : tr(STR_MUSIC_EXPLORER_EMPTY),
+                           emptyStyle);
     } else {
       fui::ListProps props;
       props.rowProvider = &MusicActivity::provideExplorerRow;
@@ -1758,7 +2076,7 @@ void MusicActivity::buildScreen(UiScreen& screen) {
   if (overlay != Overlay::None && overlay != Overlay::BridgeScan) {
     const int count = overlayItemCount();
     if (count <= 0) return;
-    fui::DialogOption options[6];
+    fui::DialogOption options[8];
     for (int i = 0; i < count; ++i) {
       options[i].label = overlayOptionLabel(i);
       options[i].action = ACTION_MENU_ITEM;

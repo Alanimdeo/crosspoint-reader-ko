@@ -40,7 +40,8 @@ void FontCacheManager::clearCache() {
 }
 
 // Both caches refill on the next draw: the flash decompressor's groups and the SD .epdfont glyph
-// bitmaps (SdFontData's shared LRU, up to 32 KB in many small blocks that split the heap).
+// bitmaps (SdFontData's shared LRU: up to 32 KB of bitmaps in a fixed slot table, no per-glyph
+// list/map nodes).
 void FontCacheManager::releaseSdFontCaches() {
   if (fontDecompressor_) fontDecompressor_->clearCache();
   SdFontData::clearCache();
